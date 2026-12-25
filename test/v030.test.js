@@ -257,3 +257,45 @@ test('07 simulate: decision parity, no order/reservation/balance change', async 
     assert.equal(app.ledger.listOrders({}).length, before + 1);
   } finally { app.close(); }
 });
+
+// 10: anomaly alerts replay (normal = no false positives, abnormal hits).
+import { evaluateAnomalies } from '../src/anomaly.js';
+const mkOrder = (i, over = {}) => ({
+  id: `ord-${i}`, agentId: 'default', recipient: 'GMERCH', merchantId: 'm1',
+  amountMinor: 5000000, asset: { code: 'XLM', issuer: null }, status: 'delivered',
+  createdAt: new Date(Date.UTC(2026, 11, 25, 12, i)).toISOString(), quote: { priceMinor: 5000000 },
+  ...over,
+});
+test('10 anomaly: normal spaced orders produce no alerts', () => {
+  const orders = [0, 30, 60, 90].map((m, i) => mkOrder(i, {
+    createdAt: new Date(Date.UTC(2026, 11, 25, 12, m)).toISOString(),
+    amountMinor: 1000000 * (i + 1),
+  }));
+  assert.equal(evaluateAnomalies(orders).length, 0);
+});
+test('10 anomaly: duplicate, quote spike, failure streak hit with reasons', () => {
+  const dup = evaluateAnomalies([mkOrder(0), mkOrder(1)]);
+  assert.ok(dup.some((a) => a.kind === 'duplicate_purchase' && a.reason));
+  const spike = evaluateAnomalies([mkOrder(0), mkOrder(40, { quote: { priceMinor: 20000000 }, amountMinor: 20000000 })]);
+  assert.ok(spike.some((a) => a.kind === 'quote_increase'));
+  const fails = evaluateAnomalies([0, 1, 2].map((i) => mkOrder(i, { status: 'failed', amountMinor: i + 1 })));
+  assert.ok(fails.some((a) => a.kind === 'consecutive_failures'));
+});
+
+// 11: task report consistency.
+test('11 task report: budget/reserved/settled/available/fees/delivery', async () => {
+  const app = await makeApp({ policy: { taskLimitXlm: 10 } });
+  try {
+    await app.call('POST', '/api/agent/pay', { amountXlm: 1, category: 'api', taskId: 'task-a' }, 'test-agent');
+    await app.call('POST', '/api/agent/pay', { amountXlm: 7, category: 'api', taskId: 'task-a' }, 'test-agent');
+    const r = await app.call('GET', '/api/reports/tasks');
+    const t = r.json.tasks.find((x) => x.taskId === 'task-a');
+    assert.ok(t, JSON.stringify(r.json));
+    assert.equal(t.settledMinor, 10000000);
+    assert.equal(t.reservedMinor, 70000000);
+    assert.equal(t.availableMinor, 20000000);
+    assert.equal(t.pendingApproval, 1);
+    const csv = await fetch(`${app.base}/api/ledger.csv`, { headers: { Authorization: 'Bearer test-admin' } });
+    assert.match(await csv.text(), /task-a/);
+  } finally { app.close(); }
+});

@@ -84,6 +84,9 @@ CREATE TABLE IF NOT EXISTS challenges (
 CREATE TABLE IF NOT EXISTS used_tx (
   hash TEXT PRIMARY KEY, order_id TEXT, redeemed_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS alert_acks (
+  alert_id TEXT PRIMARY KEY, acked_by TEXT, acked_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS audit (
   seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE,
   at TEXT NOT NULL, kind TEXT NOT NULL, agent_id TEXT, actor TEXT,
@@ -633,6 +636,15 @@ export class Ledger {
     this.readOnly = false;
     this.readOnlyReason = null;
     return { quarantined: quarantine, ...report };
+  }
+
+  ackAlert(alertId, actor) {
+    this.db.prepare('INSERT OR REPLACE INTO alert_acks(alert_id, acked_by, acked_at) VALUES (?,?,?)')
+      .run(alertId, actor, nowIso());
+  }
+  listAlertAcks() {
+    return new Map(this.db.prepare('SELECT * FROM alert_acks').all()
+      .map((r) => [r.alert_id, { ackedBy: r.acked_by, ackedAt: r.acked_at }]));
   }
 
   /** Cross-check reservations vs orders; returns totals for the operator. */

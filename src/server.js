@@ -30,6 +30,8 @@ import {
 import { chainFromEnv } from './chain.js';
 import { costReport as costReportRows, ledgerCsv as ledgerCsvRows } from './reports.js';
 import { createPresenters } from './presenters.js';
+import { evaluateAnomalies } from './anomaly.js';
+import { taskReport } from './reports.js';
 import { Ledger, newId } from './ledger.js';
 import { auditToCsv } from './audit-csv.js';
 import { loadEnv, ROOT, ENV_PATH } from './env.js';
@@ -1016,6 +1018,28 @@ export function createApp({
           return send(400, { error: 'groupBy must be agent, task or merchant' });
         }
         return send(200, { groupBy, groups: costReport(groupBy), reconcile: ledger.reconcile() });
+      }
+      if (req.method === 'GET' && url.pathname === '/api/reports/tasks') {
+        if (!requireAdmin()) return;
+        const limits = {};
+        for (const a of ledger.listAgents()) {
+          limits[a.id] = a.policy.taskLimitXlm === null ? null : Math.round(a.policy.taskLimitXlm * 1e7);
+        }
+        return send(200, { tasks: taskReport(ledger.listOrders({ limit: 10000 }), limits) });
+      }
+      if (req.method === 'GET' && url.pathname === '/api/alerts') {
+        if (!requireAdmin()) return;
+        const acks = ledger.listAlertAcks();
+        const alerts = evaluateAnomalies(ledger.listOrders({ limit: 10000 }))
+          .map((a) => ({ ...a, ack: acks.get(a.id) ?? null }));
+        return send(200, { alerts, mode: 'alert-only' });
+      }
+      const ackMatch = url.pathname.match(/^\/api\/alerts\/([\w-]+)\/ack$/);
+      if (req.method === 'POST' && ackMatch) {
+        if (!requireAdmin()) return;
+        ledger.ackAlert(ackMatch[1], principal.id);
+        log({ kind: 'alert_acked', actor: principal.id, purpose: `alert ${ackMatch[1]} acknowledged` });
+        return send(200, { acked: ackMatch[1] });
       }
       if (req.method === 'POST' && url.pathname === '/api/admin/ledger/recover') {
         if (!requireAdmin()) return;

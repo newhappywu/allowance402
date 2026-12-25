@@ -114,6 +114,18 @@ async function refresh() {
         `<div class="item"><div>${esc(g.group)} · ${esc(g.asset)} — settled ${esc(g.settled)}, reserved ${esc(g.reserved)}, fees ${esc(g.fees)}</div></div>`).join('')
     : '';
 
+  const tasks = await api('GET', '/api/reports/tasks');
+  $('tasks').innerHTML = tasks.json.tasks?.length
+    ? '<h3>Task budgets</h3>' + tasks.json.tasks.map((t) =>
+        `<div class="item"><div>${esc(t.taskId)} · ${esc(t.asset)} — settled ${esc(t.settled)}, reserved ${esc(t.reserved)}, available ${t.available ?? 'no cap'}, fees ${t.feesActualMinor} stroops, delivered ${t.delivered}, pending delivery ${t.paidPendingDelivery}</div></div>`).join('')
+    : '';
+  const alerts = await api('GET', '/api/alerts');
+  const open = (alerts.json.alerts ?? []).filter((a) => !a.ack);
+  $('alerts').innerHTML = open.length
+    ? '<h3>Anomaly alerts (alert-only)</h3>' + open.map((a) =>
+        `<div class="item"><div><strong>${esc(a.kind)}</strong> · ${esc(a.reason)}</div></div>`).join('')
+    : '';
+
   $('audit').innerHTML = s.audit.length
     ? s.audit
         .map((e) => {
