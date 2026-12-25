@@ -12,6 +12,23 @@ audited with an on-chain transaction hash.
 Built for **Stellar Hacks: Full Orbit** (DoraHacks). Everything runs on
 **Stellar testnet** — no real funds anywhere.
 
+## Demo
+
+▶️ **[Watch the 82-second demo video](docs/demo.mp4)** — policy setup,
+auto-approved payment, approval queue, owner approval, and the x402 paid-API
+flow, all against live Stellar testnet.
+
+![Allowance402 dashboard: capped agent hot wallet, spent-today vs daily limit, owner policy](docs/01-dashboard.png)
+
+*A 10 XLM payment is above the 5 XLM auto-approval threshold, so it is
+blocked and queued for the owner instead of executing:*
+
+![Approval queue holding a blocked 10 XLM payment, with approve/reject actions and audit log](docs/03-approval-queue.png)
+
+More screenshots: [auto-approved 1 XLM payment](docs/02-auto-approved.png) ·
+[owner-approved payment + audit log](docs/04-approved-audit.png) ·
+[x402 paid-API purchase](docs/05-paid-api.png)
+
 ## Who it's for
 
 - **Agent builders** who need agents to pay for APIs/compute without giving
@@ -92,6 +109,9 @@ Transactions from the verification run (2026-12-25), verifiable on
 | 1 XLM auto-approved agent payment | [`26f28dbe…31a4a`](https://stellar.expert/explorer/testnet/tx/26f28dbe6fafa858c6990a3e974d5251ac1dd1eb7fbf9206e9f3ebc13e131a4a) |
 | 10 XLM owner-approved payment | [`308f3a98…17e2`](https://stellar.expert/explorer/testnet/tx/308f3a987222843cfe19f4b0a97adef85910c53f212972b241f70498a0c417e2) |
 | 0.5 XLM paid-API settlement (x402 flow) | [`998c97ac…9d9b`](https://stellar.expert/explorer/testnet/tx/998c97ac707f8e4f23000acf5c76d35d00063c3ccbef693b2d0bc22dafec9d9b) |
+| Demo video: 1 XLM auto-approved | [`5a0822db…ca36e2`](https://stellar.expert/explorer/testnet/tx/5a0822db179b0913eedad6d45ddbddf9d1e7bb251134656f84ec750a9cca36e2) |
+| Demo video: 10 XLM owner-approved | [`b047a7ee…d359`](https://stellar.expert/explorer/testnet/tx/b047a7ee8634488297375fc5b5368792e773b1377e05e328385b86772241d359) |
+| Demo video: 0.5 XLM x402 settlement | [`5bea6cd4…e2e2`](https://stellar.expert/explorer/testnet/tx/5bea6cd4293cf6b7b03363f23cd8a58d242124a3b12377b4157d6d8bf1a2e2e2) |
 
 ## Architecture
 
@@ -103,6 +123,7 @@ src/server.js      HTTP API: dashboard, agent payments, approvals, paid API
 src/env.js         minimal .env loader
 scripts/           setup-testnet.js (Friendbot + wallet cap), demo.js (E2E)
 test/              node:test suites for policy + server/x402 flow
+docs/              demo video + dashboard screenshots
 ```
 
 Design choices worth noting:
