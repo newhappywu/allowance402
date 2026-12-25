@@ -25,6 +25,10 @@ export const AUDIT_CSV_COLUMNS = [
   'amountMinor',
   'asset',
   'feeMinor',
+  'feeEstimatedMinor',
+  'feeActualMinor',
+  'feeAsset',
+  'feeStatus',
   'taskId',
   'merchantId',
 ];

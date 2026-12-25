@@ -57,6 +57,8 @@ CREATE TABLE IF NOT EXISTS orders (
   task_id TEXT, merchant_id TEXT,
   quote_json TEXT, approval_id TEXT,
   tx_hash TEXT UNIQUE, explorer_url TEXT, fee_minor INTEGER,
+  fee_estimated_minor INTEGER, fee_actual_minor INTEGER,
+  fee_asset TEXT, fee_status TEXT,
   reasons_json TEXT, delivery_json TEXT, actor TEXT,
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL, settled_at TEXT
 );
@@ -120,6 +122,10 @@ function rowToOrder(row) {
     hash: row.tx_hash,
     explorerUrl: row.explorer_url,
     feeMinor: row.fee_minor,
+    feeEstimatedMinor: row.fee_estimated_minor ?? null,
+    feeActualMinor: row.fee_actual_minor ?? null,
+    feeAsset: row.fee_asset ?? null,
+    feeStatus: row.fee_status ?? (row.fee_minor != null ? 'estimated' : null),
     reasons: row.reasons_json ? JSON.parse(row.reasons_json) : [],
     delivery: row.delivery_json ? JSON.parse(row.delivery_json) : null,
     actor: row.actor,
@@ -199,6 +205,11 @@ export class Ledger {
         throw new Error(`integrity_check: ${Object.values(integrity)[0]}`);
       }
       this.db.exec(SCHEMA);
+      // v0.3.0 fee columns on pre-existing ledgers (04).
+      const cols = this.db.prepare('PRAGMA table_info(orders)').all().map((c) => c.name);
+      for (const [col, type] of [['fee_estimated_minor','INTEGER'],['fee_actual_minor','INTEGER'],['fee_asset','TEXT'],['fee_status','TEXT']]) {
+        if (!cols.includes(col)) this.db.exec(`ALTER TABLE orders ADD COLUMN ${col} ${type}`);
+      }
       this.db
         .prepare('INSERT OR IGNORE INTO meta(key, value) VALUES (?, ?)')
         .run('version', String(LEDGER_VERSION));
@@ -462,6 +473,8 @@ export class Ledger {
     const fields = {
       status: 'status', decision: 'decision', approvalId: 'approval_id',
       hash: 'tx_hash', explorerUrl: 'explorer_url', feeMinor: 'fee_minor',
+      feeEstimatedMinor: 'fee_estimated_minor', feeActualMinor: 'fee_actual_minor',
+      feeAsset: 'fee_asset', feeStatus: 'fee_status',
       settledAt: 'settled_at', memo: 'memo',
     };
     const sets = [];

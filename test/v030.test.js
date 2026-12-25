@@ -197,3 +197,63 @@ test('02 MCP buy_api rejected by owner: no payment', async () => {
     assert.equal(app.ledger.listOrders({}).filter((o) => o.hash).length, 0);
   } finally { mcp.stop(); app.close(); }
 });
+
+// 04: actual on-chain fee accounting (fee != 100).
+import { parseFeeCharged } from '../src/chain.js';
+test('04 parseFeeCharged shared parser', () => {
+  assert.equal(parseFeeCharged({ fee_charged: '250' }), 250);
+  assert.equal(parseFeeCharged({ fee_charged: 100 }), 100);
+  assert.equal(parseFeeCharged({}), null);
+  assert.equal(parseFeeCharged({ fee_charged: 'abc' }), null);
+});
+
+test('04 settled order stores estimated vs actual fee; report and CSV agree', async () => {
+  const chain = await new MockChain(undefined, { feeActualMinor: 250 }).init();
+  const { server } = createApp({
+    chain, auth: { adminToken: 'test-admin', agentTokens: { default: 'test-agent' } },
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const call = async (method, path, body, token = 'test-admin') => {
+    const res = await fetch(`${base}${path}`, {
+      method, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    return { status: res.status, text: await res.text() };
+  };
+  try {
+    const pay = JSON.parse((await call('POST', '/api/agent/pay', { amountXlm: 1, category: 'api' }, 'test-agent')).text);
+    assert.equal(pay.feeEstimatedMinor, 100);
+    assert.equal(pay.feeActualMinor, 250);
+    assert.equal(pay.feeAsset, 'XLM');
+    assert.equal(pay.feeStatus, 'actual');
+    const report = JSON.parse((await call('GET', '/api/reports/costs?groupBy=agent')).text);
+    const rows = report.rows ?? report.groups ?? report;
+    const row = (Array.isArray(rows) ? rows : []).find((r) => r.asset === 'XLM');
+    assert.ok(row, JSON.stringify(report).slice(0, 300));
+    assert.equal(row.feesActualMinor, 250);
+    assert.equal(row.feeAsset, 'XLM');
+    const csv = (await call('GET', '/api/ledger.csv')).text;
+    assert.match(csv, /feeEstimatedMinor,feeActualMinor,feeAsset,feeStatus/);
+    assert.match(csv, /,100,250,XLM,actual,/);
+  } finally { server.close(); }
+});
+
+// 07: simulate matches submit decision and mutates nothing.
+test('07 simulate: decision parity, no order/reservation/balance change', async () => {
+  const app = await makeApp();
+  try {
+    const before = app.ledger.listOrders({}).length;
+    const sim = await app.call('POST', '/api/agent/simulate', { amountXlm: 7, category: 'api' }, 'test-agent');
+    assert.equal(sim.status, 200);
+    assert.equal(sim.json.decision, 'needs_approval');
+    assert.equal(sim.json.estimatedFeeMinor, 100);
+    assert.equal(app.ledger.listOrders({}).length, before);
+    const real = await pay7(app);
+    assert.equal(real.json.decision, sim.json.decision);
+    // Budget now reserved by real order; simulate same again -> denied (7+7>10)
+    const sim2 = await app.call('POST', '/api/agent/simulate', { amountXlm: 7, category: 'api' }, 'test-agent');
+    assert.equal(sim2.json.decision, 'denied');
+    assert.equal(app.ledger.listOrders({}).length, before + 1);
+  } finally { app.close(); }
+});

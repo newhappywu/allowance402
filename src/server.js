@@ -222,6 +222,11 @@ export function createApp({
       taskId: order.taskId,
       hash: order.hash,
       explorerUrl: order.explorerUrl,
+      feeMinor: order.feeMinor,
+      feeEstimatedMinor: order.feeEstimatedMinor,
+      feeActualMinor: order.feeActualMinor,
+      feeAsset: order.feeAsset,
+      feeStatus: order.feeStatus,
       reasons: order.reasons,
       delivery: order.delivery,
       ...extra,
@@ -369,6 +374,56 @@ export function createApp({
     return executeOrder(order, actor);
   }
 
+
+  /** Payment simulation (07): same policy verdict as createOrder, no
+   * order/reservation/balance mutation, no signing. Not a promise —
+   * formal submission re-validates against the latest state. */
+  async function simulatePayment(agent, input) {
+    const asset = normalizeAsset(input.asset);
+    if (!asset) return { status: 400, body: { error: 'invalid asset identity (non-native assets need code + issuer, testnet)' } };
+    const amountMinor = Number.isSafeInteger(input.amountMinor)
+      ? input.amountMinor
+      : amountToMinor(input.amount ?? input.amountXlm, asset.decimals);
+    if (amountMinor === null || amountMinor <= 0) {
+      return { status: 400, body: { error: 'amount must be a positive decimal within asset precision (7 decimals)' } };
+    }
+    const recipient = input.recipient || chain.accounts.merchant;
+    const category = input.category ?? null;
+    const match = agent.policy.requireMerchantDirectory
+      ? merchantMatch({ recipient, category, asset, merchantId: input.merchantId })
+      : { ok: true, reasons: [], merchant: null };
+    const totals = totalsFor(agent.id, asset, input.taskId ?? null);
+    let verdict = agent.frozen
+      ? { decision: 'denied', reasons: [`agent "${agent.name}" is frozen by the owner kill switch`] }
+      : evaluatePayment(agent.policy, {
+          amountMinor, amountXlm: fromStroops(amountMinor), recipient, category,
+          taskId: input.taskId ?? null, merchantMatch: match,
+        }, { ...totals, now: nowDate() });
+    const balanceMinor = await walletBalanceMinor(agent, asset);
+    if (verdict.decision !== 'denied' && balanceMinor !== null) {
+      const reservedTotal = agent.walletMode === 'independent'
+        ? ledger.totalReservedMinor(asset, agent.id)
+        : ledger.totalReservedMinor(asset);
+      if (reservedTotal + amountMinor > balanceMinor) {
+        verdict = { decision: 'denied', reasons: [`insufficient ${agent.walletMode} wallet balance for reservation`] };
+      }
+    }
+    return {
+      status: 200,
+      body: {
+        simulated: true,
+        decision: verdict.decision,
+        reasons: verdict.reasons,
+        amountMinor, asset: assetKey(asset), recipient, category,
+        remainingTodayXlm: verdict.remainingTodayXlm ?? null,
+        remainingMonthXlm: verdict.remainingMonthXlm ?? null,
+        estimatedFeeMinor: 100, feeAsset: 'XLM',
+        quoteExpiresAt: input.quote?.expiresAt ?? null,
+        note: 'simulation only; formal submission re-validates policy and budget',
+      },
+    };
+  }
+
   /** Submit a reserved order to the chain exactly once. */
   async function executeOrder(order, actor) {
     const agent = ledger.getAgent(order.agentId);
@@ -423,7 +478,11 @@ export function createApp({
         decision: 'approved',
         hash: paid.hash,
         explorerUrl: paid.explorerUrl ?? null,
-        feeMinor: paid.feeMinor ?? 100,
+        feeMinor: paid.feeActualMinor ?? paid.feeMinor ?? paid.feeEstimatedMinor ?? 100,
+        feeEstimatedMinor: paid.feeEstimatedMinor ?? 100,
+        feeActualMinor: paid.feeActualMinor ?? null,
+        feeAsset: paid.feeAsset ?? 'XLM',
+        feeStatus: paid.feeActualMinor != null ? 'actual' : 'pending_reconcile',
         settledAt: nowIso(),
       });
       ledger.setReservationStatus(order.id, 'settled');
@@ -433,7 +492,11 @@ export function createApp({
       via: actor === 'admin' ? 'owner-approved' : 'auto-approved',
       amountXlm: order.asset.code === 'XLM' ? order.amount : undefined,
       amountMinor: order.amountMinor, asset: assetKey(order.asset),
-      feeMinor: paid.feeMinor ?? 100,
+      feeMinor: paid.feeActualMinor ?? paid.feeMinor ?? 100,
+      feeEstimatedMinor: paid.feeEstimatedMinor ?? 100,
+      feeActualMinor: paid.feeActualMinor ?? null,
+      feeAsset: paid.feeAsset ?? 'XLM',
+      feeStatus: paid.feeActualMinor != null ? 'actual' : 'pending_reconcile',
       recipient: order.recipient, category: order.category, purpose: order.purpose,
       taskId: order.taskId, merchantId: order.merchantId,
       hash: paid.hash, explorerUrl: paid.explorerUrl ?? null,
@@ -457,7 +520,8 @@ export function createApp({
         destination: order.recipient, memo: order.memo, from,
       });
       lookup = check.ok
-        ? { status: 'found', hash: order.hash, explorerUrl: `https://stellar.expert/explorer/testnet/tx/${order.hash}` }
+        ? { status: 'found', hash: order.hash, explorerUrl: `https://stellar.expert/explorer/testnet/tx/${order.hash}`,
+            feeActualMinor: check.feeActualMinor ?? null, feeEstimatedMinor: check.feeEstimatedMinor ?? 100, feeAsset: check.feeAsset ?? 'XLM' }
         : { status: 'pending', reasons: check.reasons };
     } else {
       lookup = await chain.lookupPayment({
@@ -472,7 +536,10 @@ export function createApp({
       }
       const result = settleOrder(
         { ...order, status: 'settling' },
-        { hash: lookup.hash, explorerUrl: lookup.explorerUrl ?? null, feeMinor: 100 },
+        { hash: lookup.hash, explorerUrl: lookup.explorerUrl ?? null,
+          feeActualMinor: lookup.feeActualMinor ?? null,
+          feeEstimatedMinor: lookup.feeEstimatedMinor ?? 100,
+          feeAsset: lookup.feeAsset ?? 'XLM' },
         actor,
       );
       log({
@@ -900,14 +967,16 @@ export function createApp({
       if (!groups.has(groupKey)) {
         groups.set(groupKey, {
           group: key, asset, settledMinor: 0, reservedMinor: 0,
-          feesMinor: 0, orders: 0,
+          feesMinor: 0, feesActualMinor: 0, feesPendingCount: 0, feeAsset: 'XLM', orders: 0,
         });
       }
       const group = groups.get(groupKey);
       group.orders += 1;
       if (['settled', 'delivered', 'paid_pending_delivery'].includes(order.status)) {
         group.settledMinor += order.amountMinor;
-        group.feesMinor += order.feeMinor ?? 0;
+        group.feesMinor += order.feeActualMinor ?? order.feeMinor ?? 0;
+        if (order.feeActualMinor != null) group.feesActualMinor += order.feeActualMinor;
+        else if (order.feeStatus === 'pending_reconcile') group.feesPendingCount += 1;
       } else if (['reserved', 'pending_approval', 'submitting', 'unknown'].includes(order.status)) {
         group.reservedMinor += order.amountMinor;
       }
@@ -923,7 +992,7 @@ export function createApp({
   function ledgerCsv() {
     const columns = [
       'orderId', 'createdAt', 'settledAt', 'agentId', 'kind', 'status', 'decision',
-      'amountMinor', 'amount', 'asset', 'feeMinor', 'recipient', 'category',
+      'amountMinor', 'amount', 'asset', 'feeMinor', 'feeEstimatedMinor', 'feeActualMinor', 'feeAsset', 'feeStatus', 'recipient', 'category',
       'purpose', 'taskId', 'merchantId', 'approvalId', 'hash', 'idempotencyKey',
     ];
     const escape = (v) => {
@@ -934,7 +1003,7 @@ export function createApp({
       [
         o.id, o.createdAt, o.settledAt, o.agentId, o.kind, o.status, o.decision,
         o.amountMinor, minorToAmountString(o.amountMinor), assetKey(o.asset),
-        o.feeMinor, o.recipient, o.category, o.purpose, o.taskId, o.merchantId,
+        o.feeMinor, o.feeEstimatedMinor, o.feeActualMinor, o.feeAsset, o.feeStatus, o.recipient, o.category, o.purpose, o.taskId, o.merchantId,
         o.approvalId, o.hash, o.idempotencyKey,
       ].map(escape).join(','),
     );
@@ -1133,6 +1202,14 @@ export function createApp({
           ...body,
           idempotencyKey: body.idempotencyKey ?? req.headers['idempotency-key'],
         }, principal.role === 'admin' ? 'admin' : `agent:${agent.id}`);
+        return send(result.status, result.body);
+      }
+      if (req.method === 'POST' && url.pathname === '/api/agent/simulate') {
+        if (!requireAgentOrAdmin()) return;
+        const body = await readBody();
+        const { agent, error } = resolveSpendAgent(body);
+        if (error) return send(error.status, error.body);
+        const result = await simulatePayment(agent, body);
         return send(result.status, result.body);
       }
       if (req.method === 'POST' && url.pathname === '/api/agent/buy-api') {

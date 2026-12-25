@@ -20,7 +20,17 @@ import {
 
 export const TESTNET_HORIZON = 'https://horizon-testnet.stellar.org';
 export const explorerTxUrl = (hash) => `https://stellar.expert/explorer/testnet/tx/${hash}`;
-export const BASE_FEE_MINOR = 100; // 100 stroops
+export const BASE_FEE_MINOR = 100;
+
+/** Shared fee parser (04): Horizon tx/submit records carry fee_charged
+ * (stroops, as string). Returns integer minor or null when unavailable —
+ * callers must then mark the fee pending reconciliation, not invent it. */
+export function parseFeeCharged(record) {
+  const raw = record?.fee_charged ?? record?.feeCharged;
+  if (raw === undefined || raw === null) return null;
+  const n = Number(raw);
+  return Number.isSafeInteger(n) && n >= 0 ? n : null;
+} // 100 stroops
 
 const resolveAmountMinor = ({ amountMinor, amountXlm }) =>
   Number.isSafeInteger(amountMinor) ? amountMinor : toStroops(amountXlm);
@@ -165,10 +175,15 @@ export class StellarTestnetChain {
     tx.sign(source);
     try {
       const result = await this._server.submitTransaction(tx);
+      const feeActualMinor = parseFeeCharged(result);
       return {
         hash: result.hash,
         explorerUrl: explorerTxUrl(result.hash),
-        feeMinor: BASE_FEE_MINOR,
+        feeMinor: feeActualMinor ?? BASE_FEE_MINOR,
+        feeEstimatedMinor: BASE_FEE_MINOR,
+        feeActualMinor,
+        feeAsset: 'XLM',
+        feeStatus: feeActualMinor === null ? 'pending_reconcile' : 'actual',
         from: source.publicKey(),
       };
     } catch (err) {
@@ -236,6 +251,9 @@ export class StellarTestnetChain {
     }
     return {
       ok: reasons.length === 0,
+      feeActualMinor: parseFeeCharged(tx),
+      feeEstimatedMinor: BASE_FEE_MINOR,
+      feeAsset: 'XLM',
       reasons: reasons.length ? reasons : ['payment verified on Horizon testnet'],
       payment: payment
         ? {
@@ -271,6 +289,8 @@ export class StellarTestnetChain {
           return {
             status: 'found', hash: tx.hash,
             explorerUrl: explorerTxUrl(tx.hash), payment: check.payment,
+            feeActualMinor: check.feeActualMinor ?? parseFeeCharged(tx),
+            feeEstimatedMinor: BASE_FEE_MINOR, feeAsset: 'XLM',
           };
         }
       }
@@ -302,7 +322,8 @@ export class StellarTestnetChain {
  * balances mirror the independent-wallet model.
  */
 export class MockChain {
-  constructor(accounts) {
+  constructor(accounts, { feeActualMinor = BASE_FEE_MINOR } = {}) {
+    this.feeActualMinor = feeActualMinor;
     this.mode = 'mock';
     this.accounts = accounts ?? {
       owner: 'GOWNER-MOCK-ACCOUNT',
@@ -382,7 +403,11 @@ export class MockChain {
       args.destination, asset,
       this._getBalanceMinor(args.destination, asset) + amountMinor,
     );
-    return { hash, explorerUrl: null, feeMinor: BASE_FEE_MINOR, from };
+    return {
+      hash, explorerUrl: null, from,
+      feeMinor: this.feeActualMinor, feeEstimatedMinor: BASE_FEE_MINOR,
+      feeActualMinor: this.feeActualMinor, feeAsset: 'XLM', feeStatus: 'actual',
+    };
   }
 
   async pay({ agentId = 'default', ...args }) {
@@ -417,6 +442,7 @@ export class MockChain {
     if (args.from && payment.from !== args.from) reasons.push('payer mismatch');
     return {
       ok: reasons.length === 0,
+      feeActualMinor: this.feeActualMinor, feeEstimatedMinor: BASE_FEE_MINOR, feeAsset: 'XLM',
       reasons: reasons.length ? reasons : ['payment verified (mock chain)'],
       payment: {
         from: payment.from, to: payment.destination,
@@ -436,7 +462,7 @@ export class MockChain {
         assetKey(payment.asset) === assetKey(asset) &&
         payment.amountMinor >= needed
       ) {
-        return { status: 'found', hash: payment.hash, explorerUrl: null, payment };
+        return { status: 'found', hash: payment.hash, explorerUrl: null, payment, feeActualMinor: this.feeActualMinor, feeEstimatedMinor: BASE_FEE_MINOR, feeAsset: 'XLM' };
       }
     }
     return { status: 'not_found' };
