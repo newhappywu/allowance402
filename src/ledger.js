@@ -56,6 +56,7 @@ CREATE TABLE IF NOT EXISTS orders (
   recipient TEXT NOT NULL, category TEXT, purpose TEXT, memo TEXT,
   task_id TEXT, merchant_id TEXT,
   quote_json TEXT, approval_id TEXT, purchase_contract_json TEXT,
+  authorization_id TEXT, authorization_version INTEGER, authorization_json TEXT,
   tx_hash TEXT UNIQUE, explorer_url TEXT, fee_minor INTEGER,
   fee_estimated_minor INTEGER, fee_actual_minor INTEGER,
   fee_asset TEXT, fee_status TEXT,
@@ -76,6 +77,23 @@ CREATE TABLE IF NOT EXISTS reservations (
   attributed_at TEXT,
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS task_authorizations (
+  id TEXT PRIMARY KEY,
+  version INTEGER NOT NULL DEFAULT 1,
+  authorizer TEXT NOT NULL,
+  agent_id TEXT NOT NULL REFERENCES agents(id),
+  task_id TEXT NOT NULL,
+  merchant_id TEXT, merchant_address TEXT,
+  resource TEXT,
+  network TEXT NOT NULL, asset_code TEXT NOT NULL, asset_issuer TEXT,
+  per_purchase_cap_minor INTEGER NOT NULL,
+  total_cap_minor INTEGER NOT NULL,
+  valid_from TEXT NOT NULL, expires_at TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'active', -- active | revoked
+  confirmed_by TEXT, confirmed_at TEXT,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_task_auth_agent ON task_authorizations(agent_id, status);
 CREATE TABLE IF NOT EXISTS approvals (
   id TEXT PRIMARY KEY, order_id TEXT NOT NULL UNIQUE REFERENCES orders(id),
   agent_id TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
@@ -127,6 +145,11 @@ function rowToOrder(row) {
     merchantId: row.merchant_id,
     quote: row.quote_json ? JSON.parse(row.quote_json) : null,
     purchaseContract: row.purchase_contract_json ? JSON.parse(row.purchase_contract_json) : null,
+    authorizationId: row.authorization_id ?? null,
+    authorizationVersion: row.authorization_version ?? null,
+    // Snapshot of the user-confirmed task authorization terms + the
+    // server decision reasons at order time (null for legacy purchases).
+    authorization: row.authorization_json ? JSON.parse(row.authorization_json) : null,
     approvalId: row.approval_id,
     hash: row.tx_hash,
     explorerUrl: row.explorer_url,
@@ -156,6 +179,36 @@ function rowToAgent(row) {
     walletMode: row.wallet_mode,
     publicKey: row.public_key,
     createdAt: row.created_at,
+  };
+}
+
+function rowToAuthorization(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    version: row.version,
+    authorizer: row.authorizer,
+    agentId: row.agent_id,
+    taskId: row.task_id,
+    merchantId: row.merchant_id,
+    merchantAddress: row.merchant_address,
+    resource: row.resource,
+    network: row.network,
+    asset: {
+      code: row.asset_code, issuer: row.asset_issuer, decimals: 7,
+      network: row.network,
+    },
+    assetCode: row.asset_code,
+    assetIssuer: row.asset_issuer,
+    perPurchaseCapMinor: row.per_purchase_cap_minor,
+    totalCapMinor: row.total_cap_minor,
+    validFrom: row.valid_from,
+    expiresAt: row.expires_at,
+    status: row.status,
+    confirmedBy: row.confirmed_by,
+    confirmedAt: row.confirmed_at,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
   };
 }
 
@@ -243,6 +296,14 @@ export class Ledger {
     if (!orderCols.includes('purchase_contract_json')) {
       this.db.exec('ALTER TABLE orders ADD COLUMN purchase_contract_json TEXT');
     }
+    // User-confirmed task authorization (04): the task_authorizations
+    // table itself is CREATE TABLE IF NOT EXISTS in SCHEMA, so old
+    // ledgers gain it on open; orders gain the bound authorization
+    // id/version/snapshot columns here.
+    for (const [col, type] of [['authorization_id','TEXT'],['authorization_version','INTEGER'],['authorization_json','TEXT']]) {
+      if (!orderCols.includes(col)) this.db.exec(`ALTER TABLE orders ADD COLUMN ${col} ${type}`);
+    }
+    this.db.exec('CREATE INDEX IF NOT EXISTS idx_orders_authorization ON orders(authorization_id, status)');
     // Reservation attribution (guide 03): legacy rows default to the
     // order's creation time.
     const resCols = this.db.prepare('PRAGMA table_info(reservations)').all().map((c) => c.name);
@@ -486,8 +547,10 @@ export class Ledger {
     this.db.prepare(
       `INSERT INTO orders(id,idempotency_key,agent_id,kind,status,decision,amount_minor,
          asset_code,asset_issuer,asset_decimals,network,recipient,category,purpose,memo,
-         task_id,merchant_id,quote_json,approval_id,purchase_contract_json,reasons_json,actor,created_at,updated_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+         task_id,merchant_id,quote_json,approval_id,purchase_contract_json,
+         authorization_id,authorization_version,authorization_json,
+         reasons_json,actor,created_at,updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     ).run(
       order.id, order.idempotencyKey, order.agentId, order.kind ?? 'payment',
       order.status, order.decision ?? null, order.amountMinor,
@@ -496,6 +559,8 @@ export class Ledger {
       order.taskId ?? null, order.merchantId ?? null,
       order.quote ? JSON.stringify(order.quote) : null, order.approvalId ?? null,
       order.purchaseContract ? JSON.stringify(order.purchaseContract) : null,
+      order.authorizationId ?? null, order.authorizationVersion ?? null,
+      order.authorization ? JSON.stringify(order.authorization) : null,
       JSON.stringify(order.reasons ?? []), order.actor ?? null, at, at,
     );
     return this.getOrder(order.id);
@@ -518,6 +583,9 @@ export class Ledger {
     if (patch.delivery !== undefined) { sets.push('delivery_json = ?'); values.push(JSON.stringify(patch.delivery)); }
     if (patch.quote !== undefined) { sets.push('quote_json = ?'); values.push(JSON.stringify(patch.quote)); }
     if (patch.purchaseContract !== undefined) { sets.push('purchase_contract_json = ?'); values.push(patch.purchaseContract ? JSON.stringify(patch.purchaseContract) : null); }
+    if (patch.authorizationId !== undefined) { sets.push('authorization_id = ?'); values.push(patch.authorizationId); }
+    if (patch.authorizationVersion !== undefined) { sets.push('authorization_version = ?'); values.push(patch.authorizationVersion); }
+    if (patch.authorization !== undefined) { sets.push('authorization_json = ?'); values.push(patch.authorization ? JSON.stringify(patch.authorization) : null); }
     sets.push('updated_at = ?');
     values.push(nowIso(), id);
     this.db.prepare(`UPDATE orders SET ${sets.join(', ')} WHERE id = ?`).run(...values);
@@ -572,6 +640,96 @@ export class Ledger {
     this.db.prepare(
       'UPDATE reservations SET status = ?, updated_at = ? WHERE order_id = ? AND status = ?',
     ).run(status, nowIso(), orderId, 'active');
+  }
+
+
+  // ---- task authorizations (user-confirmed, 04) ---------------------------
+  insertAuthorization(auth) {
+    this.assertWritable();
+    const at = auth.createdAt ?? nowIso();
+    this.db.prepare(
+      `INSERT INTO task_authorizations(id,version,authorizer,agent_id,task_id,
+         merchant_id,merchant_address,resource,network,asset_code,asset_issuer,
+         per_purchase_cap_minor,total_cap_minor,valid_from,expires_at,status,
+         confirmed_by,confirmed_at,created_at,updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    ).run(
+      auth.id, auth.version ?? 1, auth.authorizer, auth.agentId, auth.taskId,
+      auth.merchantId ?? null, auth.merchantAddress ?? null, auth.resource ?? null,
+      auth.network, auth.asset.code, auth.asset.issuer ?? null,
+      auth.perPurchaseCapMinor, auth.totalCapMinor, auth.validFrom, auth.expiresAt,
+      auth.status ?? 'active', auth.confirmedBy ?? null, auth.confirmedAt ?? at,
+      at, auth.updatedAt ?? at,
+    );
+    return this.getAuthorization(auth.id);
+  }
+  getAuthorization(id) {
+    if (!id) return null;
+    return rowToAuthorization(
+      this.db.prepare('SELECT * FROM task_authorizations WHERE id = ?').get(id),
+    );
+  }
+  listAuthorizations({ agentId = null } = {}) {
+    const rows = agentId
+      ? this.db.prepare('SELECT * FROM task_authorizations WHERE agent_id = ? ORDER BY created_at DESC, id').all(agentId)
+      : this.db.prepare('SELECT * FROM task_authorizations ORDER BY created_at DESC, id').all();
+    return rows.map(rowToAuthorization);
+  }
+  /** Patch mutable authorization terms (reconfirm/revoke). Caller validates. */
+  updateAuthorization(id, patch) {
+    this.assertWritable();
+    const fields = {
+      version: 'version', authorizer: 'authorizer', taskId: 'task_id',
+      merchantId: 'merchant_id', merchantAddress: 'merchant_address',
+      resource: 'resource',
+      perPurchaseCapMinor: 'per_purchase_cap_minor',
+      totalCapMinor: 'total_cap_minor',
+      validFrom: 'valid_from', expiresAt: 'expires_at', status: 'status',
+      confirmedBy: 'confirmed_by', confirmedAt: 'confirmed_at',
+    };
+    const sets = [];
+    const values = [];
+    for (const [key, column] of Object.entries(fields)) {
+      if (patch[key] !== undefined) { sets.push(`${column} = ?`); values.push(patch[key]); }
+    }
+    if (patch.asset !== undefined) {
+      sets.push('asset_code = ?', 'asset_issuer = ?', 'network = ?');
+      values.push(patch.asset.code, patch.asset.issuer ?? null, patch.asset.network);
+    }
+    sets.push('updated_at = ?');
+    values.push(patch.updatedAt ?? nowIso(), id);
+    const result = this.db.prepare(
+      `UPDATE task_authorizations SET ${sets.join(', ')} WHERE id = ?`,
+    ).run(...values);
+    return result.changes === 1 ? this.getAuthorization(id) : null;
+  }
+  /**
+   * Cumulative usage of one authorization: settled orders
+   * (settled/delivered/paid_pending_delivery) + active reservations,
+   * each order counted once (a settled order's reservation is no longer
+   * active; delivery retry never re-counts). excludeOrderId drops one
+   * order (approval re-check excludes the order being approved, whose
+   * reservation already holds its share of the total).
+   */
+  authorizationUsage(authorizationId, excludeOrderId = null) {
+    const excl = excludeOrderId ?? null;
+    const settled = this.db.prepare(
+      `SELECT COALESCE(SUM(amount_minor),0) AS total FROM orders
+       WHERE authorization_id = ?
+         AND status IN ('settled','delivered','paid_pending_delivery')
+         ${excl ? 'AND id != ?' : ''}`,
+    ).get(authorizationId, ...(excl ? [excl] : []));
+    const reserved = this.db.prepare(
+      `SELECT COALESCE(SUM(r.amount_minor),0) AS total FROM reservations r
+       JOIN orders o ON o.id = r.order_id
+       WHERE o.authorization_id = ? AND r.status = 'active'
+         ${excl ? 'AND r.order_id != ?' : ''}`,
+    ).get(authorizationId, ...(excl ? [excl] : []));
+    return {
+      settledMinor: settled.total,
+      reservedMinor: reserved.total,
+      usedMinor: settled.total + reserved.total,
+    };
   }
 
   // ---- approvals ----------------------------------------------------------

@@ -266,6 +266,15 @@ class PaymentResult:
     purchase_contract: Optional[Dict[str, Any]] = None
     quote: Optional[Dict[str, Any]] = None
     contract_violation: Optional[Dict[str, Any]] = None
+    # User-confirmed task authorization bound to the order (None for
+    # legacy free purchases): id, confirmed-terms version, snapshot of
+    # the terms + server decision reasons, and the violation on an
+    # authorization denial (e.g. quote_above_authorization_cap).
+    authorization_id: Optional[str] = None
+    authorization_version: Optional[int] = None
+    authorization: Optional[Dict[str, Any]] = None
+    authorization_violation: Optional[Dict[str, Any]] = None
+    effective_cap_minor: Optional[int] = None
     raw: Dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -295,6 +304,11 @@ class PaymentResult:
             purchase_contract=data.get("purchaseContract"),
             quote=data.get("quote"),
             contract_violation=data.get("contractViolation"),
+            authorization_id=data.get("authorizationId"),
+            authorization_version=data.get("authorizationVersion"),
+            authorization=data.get("authorization"),
+            authorization_violation=data.get("authorizationViolation"),
+            effective_cap_minor=data.get("effectiveCapMinor"),
             raw=data,
         )
 
@@ -317,6 +331,9 @@ class Order:
     delivery: Any = None
     reasons: List[str] = field(default_factory=list)
     purchase_contract: Optional[Dict[str, Any]] = None
+    authorization_id: Optional[str] = None
+    authorization_version: Optional[int] = None
+    authorization: Optional[Dict[str, Any]] = None
     created_at: Optional[str] = None
     updated_at: Optional[str] = None
     raw: Dict[str, Any] = field(default_factory=dict)
@@ -340,6 +357,9 @@ class Order:
             delivery=data.get("delivery"),
             reasons=data.get("reasons") or [],
             purchase_contract=data.get("purchaseContract"),
+            authorization_id=data.get("authorizationId"),
+            authorization_version=data.get("authorizationVersion"),
+            authorization=data.get("authorization"),
             created_at=data.get("createdAt"),
             updated_at=data.get("updatedAt"),
             raw=data,
@@ -564,6 +584,7 @@ class Allowance402Client:
         expected_asset: Optional[Asset] = None,
         expected_merchant: Optional[str] = None,
         resource: Optional[str] = None,
+        authorization_id: Optional[str] = None,
         raise_on_business: bool = True,
     ) -> PaymentResult:
         """Buy the paid API resource in one call: quote + pay + delivery.
@@ -582,6 +603,17 @@ class Allowance402Client:
         approval cannot raise the cap -- and the denied result carries
         the new ``quote`` and ``contract_violation``. Omitting all
         contract fields keeps legacy behaviour (wallet policy only).
+
+        Managed purchase: ``authorization_id`` references a
+        user-confirmed task authorization. The server enforces its
+        per-purchase/total caps, merchant, resource, asset and validity
+        window against the fresh quote; ``max_amount_minor`` can only
+        tighten the confirmed cap (effective cap is the minimum), and
+        owner approval cannot raise it -- only user reconfirmation can.
+        This SDK (agent token) cannot create/modify/revoke an
+        authorization. The result carries ``authorization_id`` /
+        ``authorization_version`` / ``authorization`` (snapshot +
+        decision reasons) and ``authorization_violation`` on a denial.
         """
         if max_amount_minor is not None:
             if isinstance(max_amount_minor, bool) or not isinstance(max_amount_minor, int):
@@ -605,6 +637,8 @@ class Allowance402Client:
             body["expectedMerchant"] = expected_merchant
         if resource is not None:
             body["resource"] = resource
+        if authorization_id is not None:
+            body["authorizationId"] = authorization_id
         return self._payment(
             "/api/agent/buy-api", body, raise_on_business=raise_on_business
         )
@@ -620,6 +654,8 @@ class Allowance402Client:
         recipient: Optional[str] = None,
         merchant_id: Optional[str] = None,
         task_id: Optional[str] = None,
+        authorization_id: Optional[str] = None,
+        resource: Optional[str] = None,
         idempotency_key: Optional[str] = None,
         raise_on_business: bool = True,
     ) -> PaymentResult:
@@ -630,6 +666,12 @@ class Allowance402Client:
         approved result; raises :class:`NeedsApprovalError` /
         :class:`PaymentDeniedError` for those business outcomes unless
         ``raise_on_business=False``.
+
+        Managed purchase: ``authorization_id`` references a
+        user-confirmed task authorization whose per-purchase/total caps,
+        merchant, resource, asset and validity window the server
+        enforces; owner approval cannot raise the cap, and this SDK
+        (agent token) cannot create/modify/revoke an authorization.
         """
         if (amount is None) == (amount_minor is None):
             raise ValueError("provide exactly one of amount / amount_minor")
@@ -657,6 +699,10 @@ class Allowance402Client:
             body["merchantId"] = merchant_id
         if task_id is not None:
             body["taskId"] = task_id
+        if authorization_id is not None:
+            body["authorizationId"] = authorization_id
+        if resource is not None:
+            body["resource"] = resource
         return self._payment(
             "/api/agent/pay", body, raise_on_business=raise_on_business
         )

@@ -6,7 +6,11 @@
  * request_payment, buy_api, retry_delivery, get_order_result — backed by the Allowance402 agent API
  * using an agent token. There are deliberately NO admin tools: an MCP
  * client holding an agent token cannot approve its own payments, change
- * policy, freeze the agent, or top up funds.
+ * policy, freeze the agent, or top up funds. Likewise there is no tool
+ * to create/modify/revoke a user-confirmed task authorization — tools
+ * only reference one by authorizationId, and the server enforces its
+ * confirmed terms (per-purchase + total caps, merchant/resource/asset,
+ * validity window).
  *
  * Environment:
  *   ALLOWANCE402_URL  Base URL (default http://127.0.0.1:4020)
@@ -53,8 +57,13 @@ const TOOLS = [
       'within policy are approved and settled immediately; payments above the ' +
       'owner\'s approval threshold return decision "needs_approval" and only ' +
       'settle after the human owner approves (poll get_order_result). Payments ' +
-      'that violate policy return decision "denied" with reasons. This tool ' +
-      'cannot approve payments or change limits.',
+      'that violate policy return decision "denied" with reasons. Managed ' +
+      'purchase: pass authorizationId to buy under a user-confirmed task ' +
+      'authorization; the server enforces its per-purchase/total caps, ' +
+      'merchant, resource, asset and validity window; owner approval ' +
+      'cannot raise the confirmed cap. This ' +
+      'tool cannot approve payments, change limits, or create/modify an ' +
+      'authorization.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -83,7 +92,15 @@ const TOOLS = [
           type: 'string',
           description: 'Human-readable purpose of this payment, shown to the owner.',
         },
-        taskId: { type: 'string', description: 'Caller task identifier (optional).' },
+        taskId: { type: 'string', description: 'Caller task identifier (optional; must match the authorization task when authorizationId is given, otherwise defaults to it).' },
+        authorizationId: {
+          type: 'string',
+          description: 'User-confirmed task authorization to buy under (optional). Reference only: this tool cannot create, raise, extend or revoke an authorization.',
+        },
+        resource: {
+          type: 'string',
+          description: 'Resource identifier (optional; must match the authorization resource when one is bound).',
+        },
         idempotencyKey: {
           type: 'string',
           description: 'Idempotency key; auto-generated when omitted. Reuse the same key when retrying the same payment.',
@@ -112,13 +129,23 @@ const TOOLS = [
       'the asset/merchant/resource changed, the purchase is denied before ' +
       'any reservation or payment, with the new quote and the amount above ' +
       'the authorized maximum in the result. Owner approval cannot raise ' +
-      'maxAmountMinor. Omitting all contract fields keeps legacy behaviour ' +
+      'maxAmountMinor. Managed purchase: pass authorizationId to buy under ' +
+      'a user-confirmed task authorization (per-purchase + total caps, ' +
+      'merchant/resource/asset and validity window enforced server-side; ' +
+      'maxAmountMinor can only tighten the confirmed cap, and owner ' +
+      'approval cannot raise it — only user reconfirmation can). This tool ' +
+      'cannot create/modify/revoke an authorization. Omitting ' +
+      'authorizationId and all contract fields keeps legacy behaviour ' +
       '(wallet policy limits only).',
     inputSchema: {
       type: 'object',
       properties: {
         merchantId: { type: 'string', description: 'Merchant identifier (optional).' },
-        taskId: { type: 'string', description: 'Caller task identifier (optional).' },
+        taskId: { type: 'string', description: 'Caller task identifier (optional; must match the authorization task when authorizationId is given, otherwise defaults to it).' },
+        authorizationId: {
+          type: 'string',
+          description: 'User-confirmed task authorization to buy under (optional). Reference only: this tool cannot create, raise, extend or revoke an authorization.',
+        },
         maxAmountMinor: {
           type: 'integer',
           description: 'Authorized maximum price for THIS purchase in minor units (stroops; 6000000 = 0.6 XLM). Quote above this is denied, not queued for approval.',

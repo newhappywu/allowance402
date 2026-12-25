@@ -88,6 +88,50 @@ async function refresh() {
     $('allowedCategories').value = agent.policy.allowedCategories.join(', ');
   }
 
+  const authorizations = s.authorizations ?? [];
+  $('authorizations').innerHTML = authorizations.length
+    ? authorizations
+        .map((a) => {
+          const agentName = currentAgents.find((x) => x.id === a.agentId)?.name ?? a.agentId;
+          const expired = a.status === 'active' && Date.now() >= new Date(a.expiresAt).getTime();
+          const status = a.status === 'revoked' ? 'revoked' : expired ? 'expired' : 'active';
+          return `<div class="item">
+            <div><strong>${esc(a.taskId)}</strong> · ${esc(status)} · v${esc(a.version)}<br>
+              <span class="hint">confirmed by ${esc(a.authorizer)} for ${esc(agentName)} ·
+                merchant <span class="mono small">${short(a.merchantAddress)}</span>
+                ${a.resource ? `· resource ${esc(a.resource)}` : ''} · ${esc(a.asset.code)}</span><br>
+              <span class="hint">per-purchase cap ${esc(a.perPurchaseCap)} ${esc(a.asset.code)} ·
+                total used ${esc(a.used)} / ${esc(a.totalCap)} ${esc(a.asset.code)}
+                (remaining ${esc(a.remaining)}) · valid ${esc(a.validFrom)} to ${esc(a.expiresAt)}</span><br>
+              <span class="mono small">${esc(a.id)}</span></div>
+            <div class="row">
+              ${a.status === 'active'
+                ? `<button class="bad" onclick="revokeAuthorization('${esc(a.id)}')">Revoke</button>`
+                : ''}
+            </div></div>`;
+        })
+        .join('')
+    : '<p class="hint">No task authorizations yet. Confirm one below; the agent then buys by referencing its id.</p>';
+  // Verifiable explanation sentence assembled from real numbers: daily
+  // budget remaining vs the user-confirmed per-purchase cap.
+  const dailyRemaining = Math.max(
+    0, agent.policy.dailyLimitXlm - agent.spentTodayXlm - (agent.reservedTodayXlm ?? 0),
+  );
+  const exampleAuth = authorizations.find((a) => a.status === 'active' && a.agentId === agent.id);
+  const perCap = exampleAuth ? Number(exampleAuth.perPurchaseCap) : 0.6;
+  const overQuote = Math.round((perCap + 0.1) * 1e7) / 1e7;
+  $('authExample').textContent = exampleAuth
+    ? `Check it yourself: daily budget still has ${dailyRemaining} XLM; you only approved ` +
+      `up to ${perCap} XLM per purchase for task "${exampleAuth.taskId}" ` +
+      `(total remaining ${exampleAuth.remaining} XLM); a quote of ${overQuote} XLM is 0.1 XLM ` +
+      'above that cap, so it will not be reserved or paid.'
+    : `Example: daily budget still has ${dailyRemaining} XLM; if you only approve up to ` +
+      '0.6 XLM per purchase and the quote is 0.7 XLM, the purchase is 0.1 XLM above your ' +
+      'cap and will not be reserved or paid.';
+  if (!$('authMerchantAddress').value && s.merchants?.length) {
+    $('authMerchantAddress').value = s.merchants[0].address;
+  }
+
   const pending = s.approvals.filter((a) => a.status === 'pending');
   $('approvals').innerHTML = pending.length
     ? pending
@@ -150,6 +194,32 @@ async function refresh() {
 window.decide = async (id, action) => {
   const r = await api('POST', `/api/approvals/${id}/${action}`);
   showResult(`Owner ${action}`, r.status, r.json);
+  refresh();
+};
+
+window.revokeAuthorization = async (id) => {
+  const r = await api('POST', `/api/authorizations/${encodeURIComponent(id)}/revoke`, {});
+  showResult('Revoke authorization', r.status, r.json);
+  refresh();
+};
+
+$('createAuthorization').onclick = async () => {
+  const body = {
+    agentId: selectedAgentId,
+    taskId: $('authTask').value.trim(),
+    merchantAddress: $('authMerchantAddress').value.trim(),
+    perPurchaseCap: $('authPerCap').value,
+    totalCap: $('authTotalCap').value,
+    expiresInHours: Number($('authValidHours').value),
+  };
+  if ($('authAuthorizer').value.trim()) body.authorizer = $('authAuthorizer').value.trim();
+  if ($('authResource').value.trim()) body.resource = $('authResource').value.trim();
+  const r = await api('POST', '/api/authorizations', body);
+  $('authFormMsg').textContent = r.status === 201
+    ? `Authorization ${r.json.authorization.id} confirmed (v${r.json.authorization.version}). ` +
+      'The agent buys by passing this authorizationId.'
+    : `Error: ${r.json.error}`;
+  showResult('Confirm authorization', r.status, r.json);
   refresh();
 };
 

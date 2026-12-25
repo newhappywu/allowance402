@@ -25,7 +25,7 @@ import { existsSync, readFileSync, writeFileSync, chmodSync } from 'node:fs';
 import { join, extname } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import {
-  createPolicy, evaluatePayment, evaluateOwnerApproval, fromStroops,
+  createPolicy, evaluatePayment, evaluateOwnerApproval, fromStroops, toStroops,
 } from './policy.js';
 import { chainFromEnv } from './chain.js';
 import { costReport as costReportRows, ledgerCsv as ledgerCsvRows } from './reports.js';
@@ -37,7 +37,7 @@ import { auditToCsv } from './audit-csv.js';
 import { loadEnv, ROOT, ENV_PATH } from './env.js';
 import { createAuthenticator, generateToken, agentTokensFromEnv } from './auth.js';
 import {
-  XLM_ASSET, amountToMinor, assetKey, minorToAmountString, normalizeAsset, usdAsset,
+  NETWORK, XLM_ASSET, amountToMinor, assetKey, minorToAmountString, normalizeAsset, usdAsset,
 } from './assets.js';
 import {
   createQuote, quoteTo402Body, parsePaymentCredential, encodePaymentCredential,
@@ -46,6 +46,9 @@ import {
 import {
   normalizePurchaseContract, evaluatePurchaseContract, samePurchaseContract,
 } from './purchase-contract.js';
+import {
+  parseCapMinor, evaluateTaskAuthorization, authorizationSnapshot,
+} from './task-authorization.js';
 
 const PAID_API_PRICE_MINOR = 5_000_000; // 0.5 XLM
 const DEFAULT_HOT_WALLET_CAP_MINOR = 100 * 1e7;
@@ -177,7 +180,7 @@ export function createApp({
     };
   }
 
-  const { orderResult, publicAgent, publicApproval, budgetFor } =
+  const { orderResult, publicAgent, publicApproval, budgetFor, publicAuthorization } =
     createPresenters({ totalsFor, chain });
 
   /** Trusted merchant directory verdict (07). */
@@ -226,6 +229,200 @@ export function createApp({
     return { ok: true, reasons: [], merchant: match };
   }
 
+  // ---- user-confirmed task authorizations (04, managed purchases) -------
+  // Only the admin (user) principal creates/revokes/reconfirms these;
+  // agents reference one by id when buying. See task-authorization.js
+  // for the enforcement model and its (server-side) guarantee boundary.
+  const presentAuthorization = (auth) =>
+    publicAuthorization(auth, ledger.authorizationUsage(auth.id));
+
+  /**
+   * Validate create/reconfirm input merged over `existing` (null on
+   * create). Returns {fields} or {error}. Caps accept integer minor
+   * units (perPurchaseCapMinor/totalCapMinor) or exact decimals
+   * (perPurchaseCap/totalCap, e.g. 0.6). Expiry accepts expiresAt or a
+   * relative expiresInHours/validHours.
+   */
+  function authorizationInput(body, principal, existing = null) {
+    const agentId = body.agentId ?? body.agent_id ?? existing?.agentId ?? null;
+    if (!agentId || typeof agentId !== 'string') {
+      return { error: 'agentId is required' };
+    }
+    if (existing && agentId !== existing.agentId) {
+      return { error: 'an authorization cannot move to another agent; create a new authorization' };
+    }
+    if (!ledger.getAgent(agentId)) return { error: `unknown agentId: ${agentId}` };
+    const taskId = body.taskId ?? body.task_id ?? existing?.taskId ?? null;
+    if (!taskId || typeof taskId !== 'string' || !taskId.trim()) {
+      return { error: 'taskId is required (the task this authorization is confirmed for)' };
+    }
+    let merchantId = body.merchantId !== undefined
+      ? (body.merchantId || null) : (existing?.merchantId ?? null);
+    let merchantAddress = body.merchantAddress ?? body.merchant_address
+      ?? body.recipient ?? body.expectedMerchant
+      ?? existing?.merchantAddress ?? null;
+    if (merchantId) {
+      const merchant = ledger.listMerchants().find((m) => m.id === merchantId);
+      if (!merchant) return { error: `merchant ${merchantId} is not in the trusted directory` };
+      if (merchantAddress && merchantAddress !== merchant.address) {
+        return { error: `merchantAddress does not match trusted merchant "${merchant.name}" address` };
+      }
+      merchantAddress = merchant.address;
+    }
+    if (!merchantAddress || typeof merchantAddress !== 'string') {
+      return { error: 'merchantAddress (or a trusted merchantId) is required' };
+    }
+    const resource = body.resource !== undefined
+      ? (body.resource || null) : (existing?.resource ?? null);
+    if (resource !== null && typeof resource !== 'string') {
+      return { error: 'resource must be a string identifier' };
+    }
+    let asset = existing?.asset ?? { ...XLM_ASSET };
+    if (body.asset !== undefined || body.assetCode !== undefined || body.network !== undefined) {
+      const raw = body.asset ?? {
+        code: body.assetCode, issuer: body.assetIssuer ?? null, network: body.network,
+      };
+      const network = (raw && typeof raw === 'object' ? raw.network : undefined) ?? body.network;
+      if (network && network !== NETWORK) {
+        return { error: `asset network must be ${NETWORK} (testnet only)` };
+      }
+      asset = normalizeAsset(raw);
+      if (!asset) {
+        return { error: 'invalid asset identity (non-native assets need code + issuer, testnet)' };
+      }
+    }
+    const per = parseCapMinor(body, {
+      minorKeys: ['perPurchaseCapMinor', 'per_purchase_cap_minor'],
+      decimalKeys: ['perPurchaseCap', 'perPurchaseCapXlm'],
+      label: 'perPurchaseCap',
+    });
+    if (per.error) return { error: per.error };
+    const total = parseCapMinor(body, {
+      minorKeys: ['totalCapMinor', 'total_cap_minor'],
+      decimalKeys: ['totalCap', 'totalCapXlm'],
+      label: 'totalCap',
+    });
+    if (total.error) return { error: total.error };
+    const perPurchaseCapMinor = per.present ? per.value : existing?.perPurchaseCapMinor;
+    const totalCapMinor = total.present ? total.value : existing?.totalCapMinor;
+    if (!perPurchaseCapMinor) return { error: 'perPurchaseCapMinor (or perPurchaseCap) is required' };
+    if (!totalCapMinor) return { error: 'totalCapMinor (or totalCap) is required' };
+
+    const validFrom = body.validFrom ?? existing?.validFrom ?? nowIso();
+    if (Number.isNaN(Date.parse(validFrom))) return { error: 'validFrom must be an ISO timestamp' };
+    const hours = body.expiresInHours ?? body.validHours ?? body.validityHours ?? body.durationHours;
+    let expiresAt = body.expiresAt ?? existing?.expiresAt ?? null;
+    let expiryExplicit = body.expiresAt !== undefined;
+    if (hours !== undefined && hours !== null) {
+      if (!Number.isFinite(Number(hours)) || Number(hours) <= 0) {
+        return { error: 'expiresInHours must be a positive number of hours' };
+      }
+      expiresAt = new Date(
+        Math.max(nowDate().getTime(), Date.parse(validFrom)) + Number(hours) * 3600_000,
+      ).toISOString();
+      expiryExplicit = true;
+    }
+    if (!expiresAt || Number.isNaN(Date.parse(expiresAt))) {
+      return { error: 'expiresAt (or expiresInHours) is required and must be an ISO timestamp' };
+    }
+    if (Date.parse(expiresAt) <= Date.parse(validFrom)) {
+      return { error: 'expiresAt must be after validFrom' };
+    }
+    if ((!existing || expiryExplicit) && Date.parse(expiresAt) <= nowDate().getTime()) {
+      return { error: 'expiresAt must be in the future' };
+    }
+    const authorizer = body.authorizer ?? existing?.authorizer ?? principal.id;
+    if (!authorizer || typeof authorizer !== 'string' || !authorizer.trim()) {
+      return { error: 'authorizer must be a non-empty string' };
+    }
+    return {
+      fields: {
+        authorizer, agentId, taskId, merchantId, merchantAddress, resource,
+        network: asset.network, asset, perPurchaseCapMinor, totalCapMinor,
+        validFrom: new Date(validFrom).toISOString(),
+        expiresAt: new Date(expiresAt).toISOString(),
+      },
+    };
+  }
+
+  function handleCreateAuthorization(body, principal) {
+    ledger.assertWritable();
+    const { fields, error } = authorizationInput(body, principal);
+    if (error) return { status: 400, body: { error } };
+    const at = nowIso();
+    const auth = ledger.insertAuthorization({
+      id: newId('auth'), version: 1, status: 'active',
+      confirmedBy: body.confirmedBy ?? principal.id, confirmedAt: at,
+      createdAt: at, updatedAt: at, ...fields,
+    });
+    log({
+      kind: 'authorization_created', actor: principal.id, agentId: auth.agentId,
+      authorizationId: auth.id, authorizationVersion: auth.version,
+      authorizer: auth.authorizer, taskId: auth.taskId,
+      merchantId: auth.merchantId, merchantAddress: auth.merchantAddress,
+      resource: auth.resource, asset: assetKey(auth.asset),
+      perPurchaseCapMinor: auth.perPurchaseCapMinor, totalCapMinor: auth.totalCapMinor,
+      validFrom: auth.validFrom, expiresAt: auth.expiresAt,
+      purpose: `${auth.authorizer} confirmed task authorization for "${auth.taskId}": ` +
+        `up to ${minorToAmountString(auth.perPurchaseCapMinor)} ${auth.asset.code} per purchase, ` +
+        `${minorToAmountString(auth.totalCapMinor)} ${auth.asset.code} total, until ${auth.expiresAt}`,
+    });
+    return { status: 201, body: { authorization: presentAuthorization(auth) } };
+  }
+
+  function handleRevokeAuthorization(id, principal) {
+    ledger.assertWritable();
+    const auth = ledger.getAuthorization(id);
+    if (!auth) return { status: 404, body: { error: 'authorization not found' } };
+    if (auth.status === 'revoked') {
+      return { status: 200, body: { authorization: presentAuthorization(auth), alreadyRevoked: true } };
+    }
+    // Status only (terms/version unchanged): unpaid purchases stop,
+    // already-paid orders keep their snapshot and can still deliver.
+    const revoked = ledger.updateAuthorization(id, { status: 'revoked', updatedAt: nowIso() });
+    log({
+      kind: 'authorization_revoked', actor: principal.id, agentId: auth.agentId,
+      authorizationId: auth.id, authorizationVersion: auth.version,
+      authorizer: auth.authorizer, taskId: auth.taskId,
+      purpose: `task authorization for "${auth.taskId}" revoked; unpaid purchases under it stop, paid orders are unaffected`,
+    });
+    return { status: 200, body: { authorization: presentAuthorization(revoked) } };
+  }
+
+  function handleReconfirmAuthorization(id, body, principal) {
+    ledger.assertWritable();
+    const auth = ledger.getAuthorization(id);
+    if (!auth) return { status: 404, body: { error: 'authorization not found' } };
+    if (auth.status === 'revoked') {
+      return {
+        status: 409,
+        body: { error: 'a revoked authorization cannot be reconfirmed; create a new authorization' },
+      };
+    }
+    const { fields, error } = authorizationInput(body, principal, auth);
+    if (error) return { status: 400, body: { error } };
+    // The only way to raise a cap: explicit user reconfirmation, which
+    // bumps the version. Existing orders keep their bound snapshot.
+    const at = nowIso();
+    const updated = ledger.updateAuthorization(id, {
+      ...fields, version: auth.version + 1,
+      confirmedBy: body.confirmedBy ?? principal.id, confirmedAt: at, updatedAt: at,
+    });
+    log({
+      kind: 'authorization_reconfirmed', actor: principal.id, agentId: auth.agentId,
+      authorizationId: auth.id, authorizationVersion: updated.version,
+      previousVersion: auth.version, authorizer: updated.authorizer, taskId: updated.taskId,
+      perPurchaseCapMinor: updated.perPurchaseCapMinor, totalCapMinor: updated.totalCapMinor,
+      previousPerPurchaseCapMinor: auth.perPurchaseCapMinor,
+      previousTotalCapMinor: auth.totalCapMinor, expiresAt: updated.expiresAt,
+      purpose: `${updated.authorizer} reconfirmed task authorization for "${updated.taskId}" ` +
+        `(v${auth.version} -> v${updated.version}): up to ` +
+        `${minorToAmountString(updated.perPurchaseCapMinor)} ${updated.asset.code} per purchase, ` +
+        `${minorToAmountString(updated.totalCapMinor)} ${updated.asset.code} total, until ${updated.expiresAt}`,
+    });
+    return { status: 200, body: { authorization: presentAuthorization(updated) } };
+  }
+
   async function walletBalanceMinor(agent, asset) {
     const pub = agent.walletMode === 'independent'
       ? (agent.publicKey ?? chain.agentAccount(agent.id))
@@ -268,6 +465,19 @@ export function createApp({
     const contractVerdict = evaluatePurchaseContract(
       purchaseContract, contractQuote, { now: nowDate() },
     );
+    // Managed purchase (04): referencing a user-confirmed task
+    // authorization. The agent only names it; terms are read server-side
+    // and re-checked inside the reservation transaction below. No
+    // authorizationId = legacy free purchase (client contract + policy).
+    const authorizationId = input.authorizationId ?? input.authorization_id ?? null;
+    if (authorizationId !== null
+        && (typeof authorizationId !== 'string' || !authorizationId.trim())) {
+      return { status: 400, body: { error: 'authorizationId must be a non-empty string' } };
+    }
+    const referencedAuth = authorizationId ? ledger.getAuthorization(authorizationId) : null;
+    // Task binding: an explicit request task must match the authorized
+    // task; when the request names none, the authorization's task applies.
+    const effectiveTaskId = input.taskId ?? referencedAuth?.taskId ?? null;
 
     const existing = ledger.getOrderByIdempotencyKey(idempotencyKey);
     if (existing) {
@@ -276,6 +486,7 @@ export function createApp({
         existing.amountMinor !== amountMinor ||
         existing.recipient !== recipient ||
         assetKey(existing.asset) !== assetKey(asset) ||
+        (existing.authorizationId ?? null) !== authorizationId ||
         !samePurchaseContract(existing.purchaseContract, purchaseContract)
       ) {
         return { status: 409, body: { error: 'idempotency key already used with different payment details', orderId: existing.id } };
@@ -291,26 +502,117 @@ export function createApp({
 
     let order;
     let verdict;
+    let authVerdict = null;
+    let currentAuth = null;
     ledger.tx(() => {
       // Re-check inside the transaction: a concurrent retry may have won.
       const raced = ledger.getOrderByIdempotencyKey(idempotencyKey);
       if (raced) { order = raced; verdict = { decision: raced.decision, reasons: raced.reasons }; return; }
 
-      const totals = totalsFor(agent.id, asset, input.taskId ?? null);
+      // Authorization re-check inside the transaction: status, validity
+      // window and cumulative usage (settled + active reserved) are read
+      // at reservation time, so a revoke/expiry or a concurrent purchase
+      // that just reserved against the total cap is always seen.
+      let authSnapshot = null;
+      if (authorizationId) {
+        currentAuth = ledger.getAuthorization(authorizationId);
+        const clientMaxMinor = purchaseContract?.maxAmountMinor ?? null;
+        if (!currentAuth) {
+          const reason = `authorization ${authorizationId} does not exist; ` +
+            'a managed purchase needs a user-confirmed task authorization — ' +
+            'no reservation or payment was made';
+          authVerdict = {
+            ok: false, effectiveCapMinor: clientMaxMinor, remainingMinor: null,
+            violations: [{ code: 'authorization_not_found', reason }],
+            reasons: [reason], explanation: [reason],
+          };
+          authSnapshot = {
+            id: authorizationId, found: false, clientMaxMinor,
+            effectiveCapMinor: clientMaxMinor, decisionReasons: [reason],
+            violations: authVerdict.violations,
+          };
+        } else {
+          const usage = ledger.authorizationUsage(currentAuth.id);
+          authVerdict = evaluateTaskAuthorization(currentAuth, {
+            quote: {
+              priceMinor: amountMinor, asset, recipient,
+              resource: contractQuote.resource ?? input.resource ?? null,
+              merchantId: input.merchantId ?? contractQuote.merchantId ?? null,
+            },
+            agentId: agent.id, taskId: effectiveTaskId, clientMaxMinor,
+            usedMinor: usage.usedMinor, now: nowDate(),
+          });
+          authSnapshot = authorizationSnapshot(currentAuth, {
+            usedMinorBefore: usage.usedMinor,
+            settledMinorBefore: usage.settledMinor,
+            reservedMinorBefore: usage.reservedMinor,
+            remainingMinorBefore: authVerdict.remainingMinor,
+            clientMaxMinor,
+            effectiveCapMinor: authVerdict.effectiveCapMinor,
+            requestResource: contractQuote.resource ?? input.resource ?? null,
+            requestMerchantId: input.merchantId ?? contractQuote.merchantId ?? null,
+            decisionReasons: [...authVerdict.explanation, ...authVerdict.reasons],
+            violations: authVerdict.violations,
+          });
+        }
+      }
+
+      const totals = totalsFor(agent.id, asset, effectiveTaskId);
       const request = {
         amountMinor,
         amountXlm: fromStroops(amountMinor),
-        recipient, category, taskId: input.taskId ?? null,
+        recipient, category, taskId: effectiveTaskId,
         merchantMatch: match,
       };
-      // Contract first: a violated per-purchase cap is denied outright —
-      // never reserved, never queued for owner approval (approval is not
-      // authorization to raise the user's cap).
-      verdict = !contractVerdict.ok
-        ? { decision: 'denied', reasons: contractVerdict.reasons }
+      // Contract/authorization first: a violated user-confirmed cap is
+      // denied outright — never reserved, never queued for owner
+      // approval (approval is not authorization to raise the cap).
+      const boundReasons = [
+        ...(authVerdict && !authVerdict.ok ? authVerdict.reasons : []),
+        ...(!contractVerdict.ok ? contractVerdict.reasons : []),
+      ];
+      verdict = boundReasons.length > 0
+        ? { decision: 'denied', reasons: boundReasons }
         : agent.frozen
           ? { decision: 'denied', reasons: [`agent "${agent.name}" is frozen by the owner kill switch`] }
           : evaluatePayment(agent.policy, request, { ...totals, now: nowDate() });
+
+      // Strictest limit wins, recorded on the order: daily budget
+      // remaining vs task-authorization remaining vs effective
+      // per-purchase cap (min of user cap and any client limit).
+      if (currentAuth && authSnapshot) {
+        const dailyLimitMinor = toStroops(agent.policy.dailyLimitXlm);
+        const dailyRemainingMinor = Math.max(
+          0, dailyLimitMinor - totals.spentTodayMinor - totals.reservedTodayMinor,
+        );
+        const code = asset.code;
+        authSnapshot.limits = {
+          dailyLimitMinor, dailyRemainingMinor,
+          taskRemainingMinor: authVerdict.remainingMinor,
+          perPurchaseCapMinor: currentAuth.perPurchaseCapMinor,
+          clientMaxMinor: purchaseContract?.maxAmountMinor ?? null,
+          effectiveCapMinor: authVerdict.effectiveCapMinor,
+          strictestMinor: Math.min(
+            dailyRemainingMinor, authVerdict.remainingMinor, authVerdict.effectiveCapMinor,
+          ),
+        };
+        authSnapshot.decisionReasons.push(
+          `strictest limit wins: daily budget remaining ${minorToAmountString(dailyRemainingMinor)} ${code}; ` +
+          `task authorization remaining ${minorToAmountString(authVerdict.remainingMinor)} ${code}; ` +
+          `effective per-purchase cap ${minorToAmountString(authVerdict.effectiveCapMinor)} ${code}; ` +
+          `quote ${minorToAmountString(amountMinor)} ${code}`,
+        );
+        if (amountMinor > dailyRemainingMinor && verdict.decision === 'denied'
+            && !verdict.reasons.some((r) => r.includes('daily'))) {
+          verdict = {
+            decision: 'denied',
+            reasons: [...verdict.reasons,
+              `quote ${minorToAmountString(amountMinor)} ${code} is ` +
+              `${minorToAmountString(amountMinor - dailyRemainingMinor)} ${code} above the ` +
+              `remaining daily budget of ${minorToAmountString(dailyRemainingMinor)} ${code}`],
+          };
+        }
+      }
 
       // Wallet bound: total active reservations can never exceed the
       // (shared or per-agent) wallet balance (06).
@@ -348,10 +650,13 @@ export function createApp({
         category,
         purpose: input.purpose ?? 'agent payment',
         memo: input.memo ?? `a402:${orderId}`.slice(0, 28),
-        taskId: input.taskId ?? null,
+        taskId: effectiveTaskId,
         merchantId: match.merchant?.id ?? input.merchantId ?? null,
         quote: input.quote ?? null,
         purchaseContract,
+        authorizationId,
+        authorizationVersion: currentAuth?.version ?? null,
+        authorization: authSnapshot,
         reasons: verdict.reasons,
         actor,
         createdAt: nowIso(),
@@ -373,15 +678,24 @@ export function createApp({
       amountMinor: order.amountMinor, asset: assetKey(order.asset),
       recipient: order.recipient, category: order.category, purpose: order.purpose,
       taskId: order.taskId, merchantId: order.merchantId,
+      authorizationId: order.authorizationId,
+      authorizationVersion: order.authorizationVersion,
       approvalId: order.approvalId, reasons: verdict.reasons,
     });
 
     if (order.status === 'denied') {
       return {
         status: 403,
-        body: orderResult(order, contractVerdict.ok ? {} : {
-          contractViolation: contractVerdict.violations[0],
-          contractViolations: contractVerdict.violations,
+        body: orderResult(order, {
+          ...(contractVerdict.ok ? {} : {
+            contractViolation: contractVerdict.violations[0],
+            contractViolations: contractVerdict.violations,
+          }),
+          ...(authVerdict && !authVerdict.ok ? {
+            authorizationViolation: authVerdict.violations[0],
+            authorizationViolations: authVerdict.violations,
+          } : {}),
+          ...(authVerdict ? { effectiveCapMinor: authVerdict.effectiveCapMinor } : {}),
         }),
       };
     }
@@ -421,14 +735,51 @@ export function createApp({
       expiresAt: input.quote?.expiresAt ?? null,
       merchantId: input.merchantId ?? null,
     }, { now: nowDate() });
-    const totals = totalsFor(agent.id, asset, input.taskId ?? null);
-    let verdict = !contractVerdict.ok
-      ? { decision: 'denied', reasons: contractVerdict.reasons }
+    // Managed simulation: same authorization verdict as createOrder,
+    // still no order/reservation/usage mutation.
+    const authorizationId = input.authorizationId ?? input.authorization_id ?? null;
+    if (authorizationId !== null
+        && (typeof authorizationId !== 'string' || !authorizationId.trim())) {
+      return { status: 400, body: { error: 'authorizationId must be a non-empty string' } };
+    }
+    const simAuth = authorizationId ? ledger.getAuthorization(authorizationId) : null;
+    let authVerdict = null;
+    let authSnapshot = null;
+    if (authorizationId && !simAuth) {
+      const reason = `authorization ${authorizationId} does not exist; no payment would be made`;
+      authVerdict = { ok: false, effectiveCapMinor: purchaseContract?.maxAmountMinor ?? null,
+        violations: [{ code: 'authorization_not_found', reason }], reasons: [reason], explanation: [reason] };
+      authSnapshot = { id: authorizationId, found: false, decisionReasons: [reason] };
+    } else if (simAuth) {
+      const usage = ledger.authorizationUsage(simAuth.id);
+      authVerdict = evaluateTaskAuthorization(simAuth, {
+        quote: { priceMinor: amountMinor, asset, recipient,
+          resource: input.resource ?? null, merchantId: input.merchantId ?? null },
+        agentId: agent.id, taskId: input.taskId ?? simAuth.taskId,
+        clientMaxMinor: purchaseContract?.maxAmountMinor ?? null,
+        usedMinor: usage.usedMinor, now: nowDate(),
+      });
+      authSnapshot = authorizationSnapshot(simAuth, {
+        usedMinorBefore: usage.usedMinor, remainingMinorBefore: authVerdict.remainingMinor,
+        clientMaxMinor: purchaseContract?.maxAmountMinor ?? null,
+        effectiveCapMinor: authVerdict.effectiveCapMinor,
+        decisionReasons: [...authVerdict.explanation, ...authVerdict.reasons],
+        violations: authVerdict.violations,
+      });
+    }
+    const effectiveTaskId = input.taskId ?? simAuth?.taskId ?? null;
+    const totals = totalsFor(agent.id, asset, effectiveTaskId);
+    const boundReasons = [
+      ...(authVerdict && !authVerdict.ok ? authVerdict.reasons : []),
+      ...(!contractVerdict.ok ? contractVerdict.reasons : []),
+    ];
+    let verdict = boundReasons.length > 0
+      ? { decision: 'denied', reasons: boundReasons }
       : agent.frozen
       ? { decision: 'denied', reasons: [`agent "${agent.name}" is frozen by the owner kill switch`] }
       : evaluatePayment(agent.policy, {
           amountMinor, amountXlm: fromStroops(amountMinor), recipient, category,
-          taskId: input.taskId ?? null, merchantMatch: match,
+          taskId: effectiveTaskId, merchantMatch: match,
         }, { ...totals, now: nowDate() });
     const balanceMinor = await walletBalanceMinor(agent, asset);
     if (verdict.decision !== 'denied' && balanceMinor !== null) {
@@ -452,7 +803,12 @@ export function createApp({
         quoteExpiresAt: input.quote?.expiresAt ?? null,
         purchaseContract,
         contractViolation: contractVerdict.ok ? null : contractVerdict.violations[0],
-        note: 'simulation only; formal submission re-validates policy and budget',
+        authorizationId,
+        authorizationVersion: simAuth?.version ?? null,
+        authorization: authSnapshot,
+        authorizationViolation: authVerdict && !authVerdict.ok ? authVerdict.violations[0] : null,
+        effectiveCapMinor: authVerdict?.effectiveCapMinor ?? null,
+        note: 'simulation only; formal submission re-validates policy, budget and authorization',
       },
     };
   }
@@ -649,7 +1005,10 @@ export function createApp({
     // Retry delivery reuses the order's original quote + purchase
     // contract (guide 04): it never re-quotes, so a later price rise
     // cannot change the terms of an already-paid purchase, and it never
-    // pays again — the original hash is the only payment.
+    // pays again — the original hash is the only payment. Task
+    // authorization expiry/revocation likewise does not affect delivery
+    // of an already-paid order, and retry never re-consumes the
+    // authorization total (usage counts the settled order once).
     if (order.status === 'delivered') return { status: 200, body: orderResult(order) };
     if (order.status !== 'paid_pending_delivery') {
       return { status: 409, body: { error: `order is ${order.status}; delivery requires a paid order`, ...orderResult(order) } };
@@ -694,6 +1053,10 @@ export function createApp({
     // fail fast (400) instead of burning a merchant challenge.
     const { error: contractError } = normalizePurchaseContract(body);
     if (contractError) return { status: 400, body: { error: contractError } };
+    if (body.authorizationId !== undefined && body.authorizationId !== null
+        && (typeof body.authorizationId !== 'string' || !body.authorizationId.trim())) {
+      return { status: 400, body: { error: 'authorizationId must be a non-empty string' } };
+    }
     const quote = await fetchQuote(body.merchantId ?? null);
     const result = await createOrder(agent, {
       kind: 'paid_api',
@@ -705,6 +1068,9 @@ export function createApp({
       memo: quote.memo,
       merchantId: body.merchantId ?? undefined,
       taskId: body.taskId ?? null,
+      // Managed purchase: reference to a user-confirmed task
+      // authorization, enforced server-side against this fresh quote.
+      authorizationId: body.authorizationId ?? null,
       idempotencyKey: body.idempotencyKey,
       quote,
       // Purchase contract (guide 04), checked against this fresh quote
@@ -725,6 +1091,35 @@ export function createApp({
     const order = ledger.getOrder(result.body.orderId);
     const delivered = await deliverOrder(order, actor);
     return { ...delivered, body: { ...delivered.body, decision: 'approved', quote, challenge: quote } };
+  }
+
+  /**
+   * Re-evaluate an order's bound task authorization against the CURRENT
+   * terms (approval path): status/validity/per-purchase/total, with
+   * cumulative usage excluding this order (its reservation already holds
+   * its share). Returns null for legacy orders. Owner approval waives
+   * soft policy rules only — it cannot raise the user-confirmed cap, and
+   * it never changes the authorization version.
+   */
+  function boundAuthorizationVerdict(order) {
+    if (!order.authorizationId) return null;
+    const auth = ledger.getAuthorization(order.authorizationId);
+    if (!auth) {
+      const reason = `authorization ${order.authorizationId} no longer exists; no payment was made`;
+      return { auth: null, ok: false, violations: [{ code: 'authorization_not_found', reason }], reasons: [reason] };
+    }
+    const usage = ledger.authorizationUsage(auth.id, order.id);
+    const verdict = evaluateTaskAuthorization(auth, {
+      quote: {
+        priceMinor: order.amountMinor, asset: order.asset, recipient: order.recipient,
+        resource: order.quote?.resource ?? order.authorization?.requestResource ?? null,
+        merchantId: order.authorization?.requestMerchantId ?? null,
+      },
+      agentId: order.agentId, taskId: order.taskId,
+      clientMaxMinor: order.purchaseContract?.maxAmountMinor ?? null,
+      usedMinor: usage.usedMinor, now: nowDate(),
+    });
+    return { auth, ...verdict };
   }
 
   async function handleApproval(id, action, actor) {
@@ -765,7 +1160,9 @@ export function createApp({
       });
       return { status: 403, body: { status: 'blocked', reasons: ['agent is frozen by the owner kill switch'] } };
     }
-    if (order.quote?.expiresAt && nowDate() >= new Date(order.quote.expiresAt)) {
+    const authPrecheck = boundAuthorizationVerdict(order);
+    if ((!authPrecheck || authPrecheck.ok)
+        && order.quote?.expiresAt && nowDate() >= new Date(order.quote.expiresAt)) {
       ledger.tx(() => {
         ledger.transitionApproval(id, 'expired', actor);
         ledger.updateOrder(order.id, { status: 'expired', reasons: ['quote expired before approval; no payment made'] });
@@ -796,11 +1193,22 @@ export function createApp({
       expiresAt: null,
     }, { now: nowDate(), checkExpiry: false });
     const outcome = ledger.tx(() => {
-      if (!contractVerdict.ok) {
+      // Fresh read inside the transaction: a revoke/expiry/reconfirm
+      // that landed after the pre-check is still honoured.
+      const authVerdict = boundAuthorizationVerdict(order);
+      const boundReasons = [
+        ...(authVerdict && !authVerdict.ok ? authVerdict.reasons : []),
+        ...(!contractVerdict.ok ? contractVerdict.reasons : []),
+      ];
+      if (boundReasons.length > 0) {
         if (!ledger.transitionApproval(id, 'blocked', actor)) return { kind: 'duplicate' };
-        ledger.updateOrder(order.id, { status: 'denied', reasons: contractVerdict.reasons });
+        ledger.updateOrder(order.id, { status: 'denied', reasons: boundReasons });
         ledger.setReservationStatus(order.id, 'released');
-        return { kind: 'blocked', reasons: contractVerdict.reasons };
+        return {
+          kind: 'blocked', reasons: boundReasons,
+          authorizationViolation: authVerdict && !authVerdict.ok ? authVerdict.violations[0] : null,
+          authorizationVersion: authVerdict?.auth?.version ?? null,
+        };
       }
       const freshAgent = ledger.getAgent(agent.id) ?? agent;
       const totals = totalsFor(freshAgent.id, order.asset, order.taskId, order.id);
@@ -826,12 +1234,26 @@ export function createApp({
       log({
         kind: 'approval_blocked', ...agentTag(agent), actor, orderId: order.id,
         approvalId: id, reasons: outcome.reasons,
+        authorizationId: order.authorizationId,
+        authorizationVersion: outcome.authorizationVersion ?? order.authorizationVersion,
       });
-      return { status: 403, body: { status: 'blocked', reasons: outcome.reasons } };
+      return {
+        status: 403,
+        body: {
+          status: 'blocked', reasons: outcome.reasons, orderId: order.id,
+          authorizationId: order.authorizationId,
+          authorizationVersion: order.authorizationVersion,
+          authorization: order.authorization,
+          ...(outcome.authorizationViolation
+            ? { authorizationViolation: outcome.authorizationViolation } : {}),
+        },
+      };
     }
     log({
       kind: 'approval_approved', ...agentTag(agent), actor, orderId: order.id, approvalId: id,
       amountMinor: order.amountMinor, asset: assetKey(order.asset),
+      authorizationId: order.authorizationId,
+      authorizationVersion: order.authorizationVersion,
       purpose: `owner approved queued payment for "${agent.name}"`,
     });
     const result = await executeOrder(ledger.getOrder(order.id), actor);
@@ -954,6 +1376,7 @@ export function createApp({
       policy: primary?.policy,
       spentTodayXlm: primary?.spentTodayXlm ?? 0,
       approvals: ledger.listApprovals().map(publicApproval),
+      authorizations: ledger.listAuthorizations().map(presentAuthorization),
       orders: ledger.listOrders({ limit: 100 }),
       merchants: ledger.listMerchants(),
       audit: ledger.listAudit(),
@@ -1079,6 +1502,42 @@ export function createApp({
       if (req.method === 'POST' && url.pathname === '/api/agents') {
         if (!requireAdmin()) return;
         const result = await handleCreateAgent(await readBody(), principal.id);
+        return send(result.status, result.body);
+      }
+      // User-confirmed task authorizations: admin creates/revokes/
+      // reconfirms (agent token -> 403, no credential -> 401); reads are
+      // admin-full / agent-own-only.
+      if (req.method === 'POST' && url.pathname === '/api/authorizations') {
+        if (!requireAdmin()) return;
+        const result = handleCreateAuthorization(await readBody(), principal);
+        return send(result.status, result.body);
+      }
+      if (req.method === 'GET' && url.pathname === '/api/authorizations') {
+        if (!requireAgentOrAdmin()) return;
+        const requested = url.searchParams.get('agentId');
+        if (principal.role === 'agent' && requested && requested !== principal.id) {
+          return send(403, { error: 'agent credential can only list its own authorizations' });
+        }
+        const agentId = principal.role === 'agent' ? principal.id : requested;
+        return send(200, {
+          authorizations: ledger.listAuthorizations({ agentId }).map(presentAuthorization),
+        });
+      }
+      const authMatch = url.pathname.match(/^\/api\/authorizations\/([\w-]+)(\/(revoke|reconfirm))?$/);
+      if (authMatch && req.method === 'GET' && !authMatch[3]) {
+        if (!requireAgentOrAdmin()) return;
+        const auth = ledger.getAuthorization(authMatch[1]);
+        if (!auth) return send(404, { error: 'authorization not found' });
+        if (principal.role === 'agent' && auth.agentId !== principal.id) {
+          return send(403, { error: 'agent credential cannot access another agent\'s authorization' });
+        }
+        return send(200, { authorization: presentAuthorization(auth) });
+      }
+      if (authMatch && req.method === 'POST' && authMatch[3]) {
+        if (!requireAdmin()) return;
+        const result = authMatch[3] === 'revoke'
+          ? handleRevokeAuthorization(authMatch[1], principal)
+          : handleReconfirmAuthorization(authMatch[1], await readBody(), principal);
         return send(result.status, result.body);
       }
       if (req.method === 'GET' && url.pathname === '/api/merchants') {

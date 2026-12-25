@@ -225,7 +225,14 @@ software behaving.
     / payment / order result — no admin tools) let a real agent buy within
     budget. Monthly + per-task caps and cost reports by agent/task/
     merchant (settled vs reserved vs fees) close the loop.
-12. **Owner dashboard** (vanilla HTML/CSS/JS, no build step)
+12. **User-confirmed task authorizations** (`POST /api/authorizations`, admin-only)
+    The user confirms ahead of time: this agent, for this task, at this
+    merchant/resource, in this asset, may spend at most X per purchase
+    and Y in total until an expiry. Managed purchases reference the
+    authorization by id and are enforced server-side inside the
+    reservation transaction. See "Legacy free purchase vs managed task"
+    below.
+13. **Owner dashboard** (vanilla HTML/CSS/JS, no build step)
    Agent switcher/creator, policy editor, purchase simulator, approval
    queue, kill switch, refill button, CSV export, and an audit log linking
    every payment to the explorer.
@@ -241,6 +248,64 @@ wallet creation fails (e.g. Friendbot unavailable), the agent falls back
 to the shared hot wallet and is **labelled `shared`** in the API and
 dashboard ("shared balance, independent budget"); total active
 reservations are then bounded by the shared balance.
+
+### Legacy free purchase vs managed task (user-confirmed authorization)
+
+There are two distinct buying modes, and they are not interchangeable:
+
+| | Legacy free purchase | Managed task |
+| --- | --- | --- |
+| Who states the per-purchase cap? | The client holding the agent token (`maxAmountMinor` purchase contract) | The **user**, ahead of time (`POST /api/authorizations`, admin token only) |
+| Bound to | One purchase: max price, expected asset/merchant/resource | Agent + task + merchant + resource + asset (network/code/issuer), per-purchase cap, **cumulative total cap**, validity window |
+| Agent can… | State or omit its own contract | Only *reference* an `authorizationId`; it cannot create, raise, extend or revoke one (403) |
+| Client `maxAmount` | The cap itself | Can only tighten: effective cap = `min(user cap, client limit)`; a higher client limit is recorded and ignored |
+| Owner approval | Cannot raise the client contract cap | Cannot raise the user cap either; approval re-checks status/expiry/caps and blocks (releasing the reservation) if the authorization was revoked or expired |
+| Raising the cap | Client states a new contract next time | Only user **reconfirmation** (`POST /api/authorizations/:id/reconfirm`), which bumps `version`; old orders keep their bound version/snapshot |
+
+Example (daily budget 5 XLM, user confirms 0.6 XLM per purchase, 0.8 XLM
+total for one task):
+
+```bash
+# User (admin token) confirms the authorization:
+curl -X POST localhost:4020/api/authorizations -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -d '{"agentId":"default","taskId":"research","merchantAddress":"G…",
+       "resource":"/insight","perPurchaseCap":0.6,"totalCap":0.8,"expiresInHours":24}'
+# Agent (agent token) buys under it — reference only:
+curl -X POST localhost:4020/api/agent/buy-api -H "Authorization: Bearer $AGENT_TOKEN" \
+  -d '{"authorizationId":"auth-…","idempotencyKey":"buy-1"}'
+```
+
+If the fresh quote is 0.7 XLM, the purchase is denied before any
+reservation or payment, with the readable reason that the quote is
+0.1 XLM above the user-confirmed per-purchase cap of 0.6 XLM — even
+though the daily budget still has room, and even if the client sent a
+higher `maxAmount`. Two 0.5 XLM purchases against a 0.8 XLM total cap:
+at most one proceeds (settled + actively reserved usage is checked in
+the same transaction that reserves budget). Revoking or letting the
+authorization expire stops unpaid purchases, including ones waiting in
+the approval queue; an already-paid order stays queryable and its
+delivery can still be retried without paying again or consuming the
+total a second time. Every managed order records the authorization id,
+version, a snapshot of the confirmed terms and the server's decision
+reasons (daily remaining vs task remaining vs effective cap — the
+strictest limit wins), so the decision is auditable after the fact.
+`GET /api/authorizations` lists authorizations with used/remaining
+totals (admin: all; agent: only its own), the dashboard has a
+"Task authorizations" panel to confirm/revoke them, and the MCP tools
+(`buy_api`, `request_payment`) and both SDKs accept `authorizationId` /
+`authorization_id` as a reference only — there is deliberately no
+agent-side tool to manage authorizations. Purchases with no
+`authorizationId` keep the legacy behaviour exactly (wallet policy +
+optional client purchase contract).
+
+**Guarantee boundary.** Enforcement is server-side: this server will not
+reserve budget or submit a payment outside the confirmed terms, and the
+ledger transaction makes the cumulative cap hold under concurrency. It
+is **not** an on-chain signature authorization — no Stellar
+signer/multisig/auth-entry is created, and someone holding the agent
+wallet secret outside this server is outside this guarantee (which is
+why the hot wallet itself is capped). Testnet only, like everything
+here.
 
 ## Run it
 

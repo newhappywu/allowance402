@@ -98,6 +98,35 @@
   </section>
 
   <section class="panel">
+    <h2>Task authorizations (user-confirmed)</h2>
+    <p class="hint">
+      A task authorization is confirmed by you, the user, ahead of time: this agent, for this
+      task, at this merchant/resource, may spend at most the per-purchase cap and the total cap
+      until it expires. The agent can only reference it by id — it cannot create, raise, extend
+      or revoke one, a client limit can only tighten the cap, and approving a queued payment
+      cannot raise it either (only reconfirming here can). Enforcement is server-side in the
+      ledger, not an on-chain signature authorization. Purchases without an authorization id
+      keep the legacy free-purchase behaviour (wallet policy + client contract only).
+    </p>
+    <div id="authorizations"><p class="hint">Sign in to load task authorizations.</p></div>
+    <p class="hint" id="authExample"></p>
+    <h3>Confirm a new authorization for the selected agent</h3>
+    <div class="grid">
+      <label>Task id <input id="authTask" type="text" placeholder="e.g. research-2026-12" /></label>
+      <label>Authorizer (confirmed by) <input id="authAuthorizer" type="text" placeholder="admin" /></label>
+      <label>Merchant address <input id="authMerchantAddress" type="text" placeholder="G…" /></label>
+      <label>Resource (blank = any) <input id="authResource" type="text" placeholder="e.g. /insight" /></label>
+      <label>Per-purchase cap (XLM) <input id="authPerCap" type="number" min="0" step="0.1" value="0.6" /></label>
+      <label>Total cap (XLM) <input id="authTotalCap" type="number" min="0" step="0.1" value="0.8" /></label>
+      <label>Valid for (hours) <input id="authValidHours" type="number" min="0" step="1" value="24" /></label>
+    </div>
+    <div class="row">
+      <button id="createAuthorization" class="primary">Confirm authorization</button>
+    </div>
+    <p class="hint" id="authFormMsg"></p>
+  </section>
+
+  <section class="panel">
     <h2>Approval queue</h2>
     <div id="approvals"><p class="hint">Nothing waiting.</p></div>
   </section>

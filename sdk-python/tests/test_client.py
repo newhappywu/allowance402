@@ -127,6 +127,13 @@ class MockHandler(BaseHTTPRequestHandler):
             return self._json(200, {
                 "decision": "approved", "status": "delivered",
                 "orderId": "order-delivered",
+                "authorizationId": body.get("authorizationId"),
+                "authorizationVersion": 1 if body.get("authorizationId") else None,
+                "authorization": (
+                    {"id": body["authorizationId"], "version": 1,
+                     "authorizer": "yin", "perPurchaseCapMinor": 6000000}
+                    if body.get("authorizationId") else None
+                ),
                 "payment": {"hash": "def456"},
                 "apiResponse": {"data": {"answer": 42}},
             })
@@ -263,6 +270,24 @@ class ClientTest(unittest.TestCase):
             self.client.buy_api(max_amount_minor=0)
         with self.assertRaises(ValueError):
             self.client.buy_api(max_amount_minor=0.6)
+
+    def test_authorization_id_passed_and_snapshot_surfaced(self):
+        # Guide 04 managed purchase: authorization_id is a reference only;
+        # it is sent as authorizationId and the bound snapshot/version
+        # from the result are surfaced on PaymentResult.
+        result = self.client.buy_api(authorization_id="auth-123")
+        self.assertEqual(MockHandler.last_buy_body["authorizationId"], "auth-123")
+        self.assertEqual(result.authorization_id, "auth-123")
+        self.assertEqual(result.authorization_version, 1)
+        self.assertEqual(result.authorization["authorizer"], "yin")
+
+        self.client.request_payment(
+            amount=0.1, recipient="GRECIPIENT", category="api",
+            purpose="managed", authorization_id="auth-123",
+            resource="/insight",
+        )
+        self.assertEqual(MockHandler.last_pay_body["authorizationId"], "auth-123")
+        self.assertEqual(MockHandler.last_pay_body["resource"], "/insight")
 
     def test_request_payment_needs_approval_and_denied(self):
         with self.assertRaises(NeedsApprovalError):

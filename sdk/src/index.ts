@@ -63,6 +63,65 @@ export interface QuoteInput {
   resource?: string;
 }
 
+export interface TaskAuthorization {
+  /** Authorization id referenced by the purchase. */
+  id: string;
+  /** Confirmed-terms version bound to the order (reconfirm bumps it). */
+  version: number;
+  /** Who confirmed the authorization (the user). */
+  authorizer: string;
+  agentId: string;
+  taskId: string;
+  merchantId: string | null;
+  merchantAddress: string | null;
+  resource: string | null;
+  network: string;
+  asset: Asset;
+  /** User-confirmed per-purchase cap, minor units. */
+  perPurchaseCapMinor: number;
+  /** User-confirmed cumulative cap, minor units. */
+  totalCapMinor: number;
+  validFrom: string;
+  expiresAt: string;
+  status: 'active' | 'revoked';
+  confirmedBy: string | null;
+  confirmedAt: string | null;
+  /** Cumulative usage before this order (settled + reserved). */
+  usedMinorBefore?: number;
+  remainingMinorBefore?: number;
+  /** Client maxAmountMinor supplied with the purchase, if any. */
+  clientMaxMinor?: number | null;
+  /** min(user per-purchase cap, client limit): the cap actually applied. */
+  effectiveCapMinor?: number;
+  /** Server decision reasons recorded on the order. */
+  decisionReasons?: string[];
+  [key: string]: unknown;
+}
+
+export interface AuthorizationViolation {
+  code:
+    | 'authorization_not_found'
+    | 'authorization_agent_mismatch'
+    | 'authorization_task_mismatch'
+    | 'authorization_merchant_mismatch'
+    | 'authorization_resource_mismatch'
+    | 'authorization_asset_mismatch'
+    | 'authorization_revoked'
+    | 'authorization_not_yet_valid'
+    | 'authorization_expired'
+    | 'quote_above_authorization_cap'
+    | 'authorization_total_cap_exceeded';
+  reason: string;
+  perPurchaseCapMinor?: number;
+  totalCapMinor?: number;
+  quotePriceMinor?: number;
+  /** How far above the per-purchase cap the quote is, minor units. */
+  overByMinor?: number;
+  overBy?: string;
+  shortfallMinor?: number;
+  [key: string]: unknown;
+}
+
 export interface PaymentInput {
   /** Amount in XLM (major unit). Provide either `amount` or `amountMinor`. */
   amount?: number;
@@ -74,6 +133,16 @@ export interface PaymentInput {
   category: string;
   purpose: string;
   taskId?: string;
+  /**
+   * Managed purchase: reference a user-confirmed task authorization.
+   * The server enforces its per-purchase/total caps, merchant, resource,
+   * asset and validity window; owner approval cannot raise the cap.
+   * This SDK (agent token) cannot create/modify/revoke an authorization.
+   * Omitting it keeps legacy free-purchase behaviour.
+   */
+  authorizationId?: string;
+  /** Resource identifier; must match the authorization's resource when bound. */
+  resource?: string;
   /** Auto-generated with crypto.randomUUID() when omitted. */
   idempotencyKey?: string;
 }
@@ -107,6 +176,16 @@ export interface ContractViolation {
 export interface BuyApiInput {
   merchantId?: string;
   taskId?: string;
+  /**
+   * Managed purchase: reference a user-confirmed task authorization.
+   * The server enforces its per-purchase/total caps, merchant, resource,
+   * asset and validity window against the fresh quote; `maxAmountMinor`
+   * can only tighten the confirmed cap (effective cap is the minimum),
+   * and owner approval cannot raise it — only user reconfirmation can.
+   * This SDK (agent token) cannot create/modify/revoke an authorization.
+   * Omitting it (and all contract fields) keeps legacy behaviour.
+   */
+  authorizationId?: string;
   /**
    * Purchase contract: authorized maximum price for THIS purchase in
    * minor units (6000000 = 0.6 XLM). If the fresh merchant quote exceeds
@@ -142,6 +221,13 @@ export interface PaymentResult {
   reasons?: string[];
   /** Contract bound to the order (null for legacy purchases). */
   purchaseContract?: PurchaseContract | null;
+  /** Task authorization bound to the order (null for legacy purchases). */
+  authorizationId?: string | null;
+  authorizationVersion?: number | null;
+  authorization?: TaskAuthorization | null;
+  authorizationViolation?: AuthorizationViolation;
+  /** Cap actually applied: min(user cap, client limit). */
+  effectiveCapMinor?: number;
   /** Fresh merchant quote evaluated for this purchase. */
   quote?: Quote;
   contractViolation?: ContractViolation;
@@ -178,6 +264,9 @@ export interface Order {
   delivery?: unknown;
   reasons?: string[];
   purchaseContract?: PurchaseContract | null;
+  authorizationId?: string | null;
+  authorizationVersion?: number | null;
+  authorization?: TaskAuthorization | null;
   createdAt: string;
   updatedAt: string;
   [key: string]: unknown;
@@ -304,7 +393,9 @@ export class Allowance402Client {
 
   /**
    * Request a payment. Returns the business decision:
-   * approved (200), needs_approval (202) or denied (403).
+   * approved (200), needs_approval (202) or denied (403). Pass
+   * `authorizationId` for a managed purchase under a user-confirmed task
+   * authorization (server-enforced caps; see PaymentInput).
    */
   async requestPayment(input: PaymentInput): Promise<PaymentResult> {
     const body: PaymentInput = {
@@ -320,7 +411,9 @@ export class Allowance402Client {
    * return needs_approval and deliver later once the owner approves.
    * Pass `maxAmountMinor` (+ expectedAsset/expectedMerchant/resource from
    * getQuote) as a purchase contract: a quote above the authorized
-   * maximum is denied outright with the new quote in the result.
+   * maximum is denied outright with the new quote in the result. Pass
+   * `authorizationId` for a managed purchase under a user-confirmed task
+   * authorization (server-enforced caps; see BuyApiInput).
    */
   async buyApi(input: BuyApiInput = {}): Promise<PaymentResult> {
     const body: BuyApiInput = {
