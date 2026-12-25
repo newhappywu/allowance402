@@ -15,6 +15,11 @@ transactions below are public testnet records you can open right now.
   natural-language prompt chose each MCP tool live: quote 0.7 over its
   0.6 cap → policy denied, no payment; repriced to 0.5 → bought,
   delivered, reconciled (fixed sample data, labelled)
+- 🌌 [What Stellar does here](stellar-role.md) — three-column
+  comparison (balance only / daily budget + approval / + purchase
+  contract & user-confirmed task authorization), merchant verification
+  without the wallet database, one actual fee and one measured delivery
+  (n=1)
 - 🧪 [User validation](user-validation.md) — **not yet validated**
   （待验证）: no external participants yet; plan and recording template
 - 📄 This page: the video-ordered evidence table below (static, read-only)
@@ -174,3 +179,28 @@ in this round. The only dashboard UI change since they were taken is
 two conditional blocks (Task budgets / Anomaly alerts) that render only
 when such data exists and are empty otherwise; every panel shown in the
 screenshots is unchanged.
+
+### Clean-checkout reproduction — re-run 2026-12-25 (simulated-judging round)
+
+Fresh `git clone` at commit **`94d4510`** (evidence alignment + live
+model call + user-confirmed task authorizations), real output:
+
+```text
+$ npm ci                      # ok
+$ npm run build:sdk           # tsc, exit 0
+$ npm test
+ℹ tests 130
+ℹ pass 130
+ℹ fail 0
+$ cd sdk-python && python3 -m unittest discover -s tests
+Ran 18 tests in 0.630s
+OK
+$ npm run demo:ai-task        # testnet .env configured in the clone
+denied over cap : order=ord-my2oqup9-982a8357 quote=0.7 max=0.6 hash=none
+delivered       : order=ord-my2oqus2-c27ef296 paid=0.5 XLM tx=b2573a0b…e2968b
+recovered       : order=ord-my2oqyb9-b9446007 paid=0.5 XLM tx=a742fa65…e59b7b (one hash)
+```
+
+The demo run above is a new testnet run in the clean checkout (its
+generated session files stayed in the clone; the committed evidence
+table above is unchanged and CI-checked against `evidence.json`).
