@@ -36,10 +36,10 @@ npm test       # mock-chain test suite, no network
 
 ## Demo
 
-▶️ **[Watch the demo video](docs/demo.mp4)** (~90 seconds, English captions) —
-multi-agent dashboard, policy setup, auto-approved payment, approval queue,
-owner approval, x402 paid-API flow, kill switch and allowance refill, all
-against live Stellar testnet.
+▶️ **[Watch the demo video](docs/demo.mp4)** (~98 seconds, English captions) —
+admin sign-in, per-agent wallets and budgets, auto-approved payment,
+approval queue, owner approval, x402 paid-API flow, kill switch, trusted
+merchants and cost report, against live Stellar testnet.
 
 ![Allowance402 dashboard: multi-agent panel with kill switch and refill, capped hot wallet, spent-today vs daily limit](docs/01-dashboard.png)
 
@@ -201,17 +201,23 @@ State persists to the SQLite ledger `data/ledger.db` by default (override with `
 
 `npm run demo` performs, against live Stellar testnet:
 
-1. Agent pays 1 XLM → auto-approved under the 5 XLM threshold → real tx.
-2. Agent tries 10 XLM → blocked, queued for owner approval.
-3. Owner approves → payment executes → real tx.
-4. Agent buys the paid API: `402` challenge → policy check → testnet
-   payment → retry with tx-hash proof → `200` + data.
-5. Replaying the same tx hash → `409` (replay protection).
-6. A second agent ("Research bot", own policy + 40 XLM cap) pays 1 XLM.
-7. Kill switch freezes it → its next payment is denied `403` → unfreeze.
-8. Owner refills the hot wallet back to the 100 XLM cap → real tx.
-9. Audit log exports as CSV.
-10. Server restarts → agents, counters and audit log are still there.
+1. Auth separation: no token → `401`; agent token on an admin route → `403`.
+2. Agent pays 1 XLM with an idempotency key → auto-approved → real tx;
+   retrying the same key returns the same order, no second payment.
+3. Agent tries 10 XLM → blocked, queued with a budget reservation; owner
+   approves → payment executes → real tx.
+4. Agent buys the paid API from an **independent merchant server**:
+   `402` quote → policy check → testnet payment → proof retry → delivery.
+5. Replaying the same tx hash at the merchant → `409`.
+6. A second agent is created with its **own wallet and token** and pays
+   1 XLM from its own account.
+7. Kill switch freezes it → payment denied `403` → unfreeze.
+8. Owner refills the default agent wallet back to its 100 XLM cap → real tx.
+9. Stablecoin: agent pays 2 testnet USD (issuer-bound asset) → real tx.
+10. TypeScript SDK purchase using only the agent token.
+11. Cost report by agent (settled vs reserved vs fees, per asset) and
+    ledger CSV export.
+12. Server restarts → SQLite ledger, orders and totals reconcile.
 
 Without `.env`, the server still runs against a clearly-labelled in-memory
 mock chain so the dashboard can be explored offline; run
@@ -245,8 +251,17 @@ Transactions from verification runs (2026-12-25), verifiable on
 | Upgrade demo: second agent ("Research bot") 1 XLM payment | [`96136d72…da11`](https://stellar.expert/explorer/testnet/tx/96136d729affe72db7d19df5c90975b7d511c33d354f48a77e3d56788094da11) |
 | Upgrade demo: owner refill 34.5 XLM back to 100 XLM cap | [`69f28f50…efd9`](https://stellar.expert/explorer/testnet/tx/69f28f50bd6b5a7e3419a3fb97e9978a1ef375d224be09740d0601dd9db4efd9) |
 
+| Checklist demo: 1 XLM auto-approved (idempotency key) | [`9975e2ce…d689`](https://stellar.expert/explorer/testnet/tx/9975e2ced95a8c6dea3961dce9be429200a015ecc929d8a423cd1303884fd689) |
+| Checklist demo: 10 XLM owner-approved | [`c7da87f5…0fd`](https://stellar.expert/explorer/testnet/tx/c7da87f5211819499993bfcc08b47f5edbfbb3cba6507e9cbc0f14f1358304fd) |
+| Checklist demo: independent-merchant x402 settlement | [`bd53afa6…c0d`](https://stellar.expert/explorer/testnet/tx/bd53afa631fc44db9aec150a162c690a425b49e60f78b19173b60da215567c0d) |
+| Checklist demo: second agent pays from its own wallet | [`0d1c476b…455`](https://stellar.expert/explorer/testnet/tx/0d1c476b574b2f3a5a55ddeb3bcaffdcd93e4ffca2cfd165e36fdfa246536455) |
+| Checklist demo: owner refill to cap | [`4fe018e0…2d9`](https://stellar.expert/explorer/testnet/tx/4fe018e00a78b43957aed921c6bbb05d5cda0b8152a23b3664e47ec2ee7fc2d9) |
+| Checklist demo: testnet USD issuance to agent | [`ac4ed256…79d`](https://stellar.expert/explorer/testnet/tx/ac4ed256029a24241f1ab003d904e24786c2326ec950cd778a96db03d7ece79d) |
+| Checklist demo: 2 USD stablecoin payment (issuer-bound) | [`20ef97c5…578`](https://stellar.expert/explorer/testnet/tx/20ef97c526a2abf28220a2462ef6bfb0aeb729a81eec9179c12e99815136d578) |
+| Checklist demo: SDK buy-api purchase | [`9bedf078…e4e`](https://stellar.expert/explorer/testnet/tx/9bedf07825e6cd074822658892897746f0a10e516039b9f312f06386c4f98e4e) |
+
 Kill switch, CSV export and restart persistence are covered by the demo run
-output and by tests (`test/upgrades.test.js`); CI runs the full suite on
+output and by tests (`test/ (policy, server, upgrades, P0/P1/P2 acceptance)`); CI runs the full suite on
 every push (badge above).
 
 ## Architecture
@@ -259,7 +274,7 @@ flowchart LR
     subgraph Server["Allowance402 server (Node, no framework)"]
         API["HTTP API<br/>src/server.js"]
         POLICY["Policy engine<br/>src/policy.js (pure)"]
-        STORE["JSON state store<br/>src/store.js (atomic writes)"]
+        STORE["SQLite ledger<br/>src/ledger.js (orders, reservations)"]
         CSV["Audit CSV<br/>src/audit-csv.js"]
         PAID["x402 paid API<br/>402 challenge + verify"]
     end
@@ -283,17 +298,25 @@ flowchart LR
 ```
 
 ```
-public/            dashboard (vanilla JS, served by the same Node process)
-src/policy.js      pure policy engine — approve / deny / needs-approval
-src/chain.js       chain interface: StellarTestnetChain (Horizon) + MockChain
-src/server.js      HTTP API: agents, payments, approvals, freeze, refill, paid API
-src/store.js       durable JSON state (atomic replace, corrupt-file quarantine)
+public/            dashboard (vanilla JS, admin sign-in, served by same process)
+src/policy.js      pure policy engine — daily/monthly/task caps, approve/deny/ask
+src/ledger.js      SQLite ledger: orders, reservations, approvals, merchants,
+                   audit, JSON migration + backup, read-only recovery mode
+src/auth.js        admin/agent bearer-token separation (401 vs 403)
+src/assets.js      asset identity (code+issuer) + exact minor-unit amounts
+src/chain.js       chain interface: per-agent wallets, asset payments,
+                   Horizon verification + reconciliation lookup, MockChain
+src/x402.js        quote / payment credential / settlement (x402-stellar/1)
+src/merchant.js    independent x402 merchant server (own challenge store)
+src/server.js      HTTP API: agents, orders, approvals, freeze, refill,
+                   buy-api delivery, merchants, reports, CSV exports
 src/audit-csv.js   audit-log CSV export (pure)
-src/env.js         minimal .env loader
-scripts/           setup-testnet.js (Friendbot + wallet cap), demo.js (E2E)
-test/              node:test suites: policy, server/x402, upgrades
+sdk/               TypeScript SDK (budget, quote, payment, order result)
+mcp/               MCP stdio server: 4 agent tools, no admin tools
+scripts/           setup-testnet.js, demo.js (E2E), merchant.js (standalone)
+test/              node:test suites incl. checklist P0/P1/P2 acceptance
 docs/              demo video + dashboard screenshots
-.github/workflows/ CI: npm test on Node 20 + 22 for every push/PR
+.github/workflows/ CI: SDK build + npm test on Node 22 + 24
 ```
 
 Design choices worth noting:
@@ -308,8 +331,11 @@ Design choices worth noting:
 - **One-time memo challenges.** Each 402 response issues a unique memo;
   settlement requires amount + recipient + memo to match on Horizon, and a
   tx hash can be redeemed exactly once — including across restarts.
-- **No secrets in state.** The persisted JSON holds policies, counters and
-  public hashes only (a test asserts this); keys stay in `.env`.
+- **No secrets in state.** The SQLite ledger holds policies, orders and
+  public hashes only (a test asserts this); keys and tokens stay in `.env`.
+- **Reservations before submission.** Budget is held from order creation
+  until settlement, rejection, expiry or reconciliation — concurrent
+  requests and unknown chain outcomes cannot overspend or double-pay.
 
 ## What's real vs mocked (honest list)
 
@@ -353,15 +379,15 @@ Mocked / simplified for the hackathon:
 
 ## Roadmap
 
-1. **Per-agent on-chain wallets + multisig**: each agent gets its own capped
-   account; agent key weight below the high threshold, owner co-signs large
-   payments; scheduled allowance top-ups.
-2. **Soroban policy contract**: daily limits and allowlists enforced by
-   contract, not just by the agent's server.
-3. **USDC support** via Stellar assets + anchors, so budgets are in dollars.
-4. **Signed agent identity** (per-agent keys / passkey owner approval).
-5. **x402 facilitator compatibility**: accept standard x402 payment headers
-   from third-party agents, settle on Stellar.
+1. **Soroban policy contract / multisig signer**: daily limits and
+   allowlists enforced by contract, owner co-signs large payments.
+2. **Mainnet hardening**: TLS, token rotation/revocation, signed agent
+   requests, passkey owner approval, scheduled allowance top-ups.
+3. **Official x402 facilitator compatibility**: the current protocol is
+   `x402-stellar/1`, a Stellar adaptation verified against an independent
+   merchant; aligning with the upstream exact scheme/facilitators is next.
+4. **Real stablecoin anchors** (e.g. USDC) instead of the setup-issued
+   testnet USD asset.
 
 ## License
 
