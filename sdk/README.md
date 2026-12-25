@@ -61,8 +61,19 @@ console.log(`${budget.remainingToday} XLM left today`);
 const quote = await client.getQuote(); // default merchant/resource
 console.log(`Price: ${quote.amount} ${quote.asset.code}`);
 
-// One-call purchase of the paid API resource:
-const result = await client.buyApi({ taskId: 'my-task' });
+// One-call purchase of the paid API resource, with a purchase contract:
+// this purchase may cost at most 0.6 XLM for exactly the quoted
+// asset/merchant/resource. A repriced quote above the cap is denied
+// before any reservation/payment (result.contractViolation + result.quote),
+// and owner approval cannot raise the cap. Omitting all contract fields
+// keeps legacy behaviour (wallet policy limits only).
+const result = await client.buyApi({
+  taskId: 'my-task',
+  maxAmountMinor: 6_000_000, // 0.6 XLM
+  expectedAsset: quote.asset,
+  expectedMerchant: quote.recipient,
+  resource: quote.resource,
+});
 if (result.decision === 'approved') {
   console.log(result.apiResponse?.data);
 } else if (result.decision === 'needs_approval') {

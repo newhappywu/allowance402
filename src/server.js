@@ -43,6 +43,9 @@ import {
   createQuote, quoteTo402Body, parsePaymentCredential, encodePaymentCredential,
   verifySettlement,
 } from './x402.js';
+import {
+  normalizePurchaseContract, evaluatePurchaseContract, samePurchaseContract,
+} from './purchase-contract.js';
 
 const PAID_API_PRICE_MINOR = 5_000_000; // 0.5 XLM
 const DEFAULT_HOT_WALLET_CAP_MINOR = 100 * 1e7;
@@ -251,6 +254,20 @@ export function createApp({
     const recipient = input.recipient || chain.accounts.merchant;
     const category = input.category ?? null;
     const idempotencyKey = input.idempotencyKey || newId('idem');
+    // Purchase contract (guide 04): per-purchase conditions (max price,
+    // expected asset/merchant/resource) evaluated against the fresh quote
+    // before any reservation. No contract fields = legacy behaviour.
+    const { contract: purchaseContract, error: contractError } =
+      normalizePurchaseContract(input);
+    if (contractError) return { status: 400, body: { error: contractError } };
+    const contractQuote = input.quote ?? {
+      priceMinor: amountMinor, asset, recipient,
+      resource: input.resource ?? null, expiresAt: null,
+      merchantId: input.merchantId ?? null,
+    };
+    const contractVerdict = evaluatePurchaseContract(
+      purchaseContract, contractQuote, { now: nowDate() },
+    );
 
     const existing = ledger.getOrderByIdempotencyKey(idempotencyKey);
     if (existing) {
@@ -258,7 +275,8 @@ export function createApp({
         existing.agentId !== agent.id ||
         existing.amountMinor !== amountMinor ||
         existing.recipient !== recipient ||
-        assetKey(existing.asset) !== assetKey(asset)
+        assetKey(existing.asset) !== assetKey(asset) ||
+        !samePurchaseContract(existing.purchaseContract, purchaseContract)
       ) {
         return { status: 409, body: { error: 'idempotency key already used with different payment details', orderId: existing.id } };
       }
@@ -285,9 +303,14 @@ export function createApp({
         recipient, category, taskId: input.taskId ?? null,
         merchantMatch: match,
       };
-      verdict = agent.frozen
-        ? { decision: 'denied', reasons: [`agent "${agent.name}" is frozen by the owner kill switch`] }
-        : evaluatePayment(agent.policy, request, { ...totals, now: nowDate() });
+      // Contract first: a violated per-purchase cap is denied outright —
+      // never reserved, never queued for owner approval (approval is not
+      // authorization to raise the user's cap).
+      verdict = !contractVerdict.ok
+        ? { decision: 'denied', reasons: contractVerdict.reasons }
+        : agent.frozen
+          ? { decision: 'denied', reasons: [`agent "${agent.name}" is frozen by the owner kill switch`] }
+          : evaluatePayment(agent.policy, request, { ...totals, now: nowDate() });
 
       // Wallet bound: total active reservations can never exceed the
       // (shared or per-agent) wallet balance (06).
@@ -328,6 +351,7 @@ export function createApp({
         taskId: input.taskId ?? null,
         merchantId: match.merchant?.id ?? input.merchantId ?? null,
         quote: input.quote ?? null,
+        purchaseContract,
         reasons: verdict.reasons,
         actor,
         createdAt: nowIso(),
@@ -353,7 +377,13 @@ export function createApp({
     });
 
     if (order.status === 'denied') {
-      return { status: 403, body: orderResult(order) };
+      return {
+        status: 403,
+        body: orderResult(order, contractVerdict.ok ? {} : {
+          contractViolation: contractVerdict.violations[0],
+          contractViolations: contractVerdict.violations,
+        }),
+      };
     }
     if (order.status === 'pending_approval') {
       return { status: 202, body: orderResult(order) };
@@ -382,8 +412,19 @@ export function createApp({
     const match = agent.policy.requireMerchantDirectory
       ? merchantMatch({ recipient, category, asset, merchantId: input.merchantId })
       : { ok: true, reasons: [], merchant: null };
+    const { contract: purchaseContract, error: contractError } =
+      normalizePurchaseContract(input);
+    if (contractError) return { status: 400, body: { error: contractError } };
+    const contractVerdict = evaluatePurchaseContract(purchaseContract, {
+      priceMinor: amountMinor, asset, recipient,
+      resource: input.resource ?? null,
+      expiresAt: input.quote?.expiresAt ?? null,
+      merchantId: input.merchantId ?? null,
+    }, { now: nowDate() });
     const totals = totalsFor(agent.id, asset, input.taskId ?? null);
-    let verdict = agent.frozen
+    let verdict = !contractVerdict.ok
+      ? { decision: 'denied', reasons: contractVerdict.reasons }
+      : agent.frozen
       ? { decision: 'denied', reasons: [`agent "${agent.name}" is frozen by the owner kill switch`] }
       : evaluatePayment(agent.policy, {
           amountMinor, amountXlm: fromStroops(amountMinor), recipient, category,
@@ -409,6 +450,8 @@ export function createApp({
         remainingMonthXlm: verdict.remainingMonthXlm ?? null,
         estimatedFeeMinor: 100, feeAsset: 'XLM',
         quoteExpiresAt: input.quote?.expiresAt ?? null,
+        purchaseContract,
+        contractViolation: contractVerdict.ok ? null : contractVerdict.violations[0],
         note: 'simulation only; formal submission re-validates policy and budget',
       },
     };
@@ -603,6 +646,10 @@ export function createApp({
   }
 
   async function deliverOrder(order, actor) {
+    // Retry delivery reuses the order's original quote + purchase
+    // contract (guide 04): it never re-quotes, so a later price rise
+    // cannot change the terms of an already-paid purchase, and it never
+    // pays again — the original hash is the only payment.
     if (order.status === 'delivered') return { status: 200, body: orderResult(order) };
     if (order.status !== 'paid_pending_delivery') {
       return { status: 409, body: { error: `order is ${order.status}; delivery requires a paid order`, ...orderResult(order) } };
@@ -643,6 +690,10 @@ export function createApp({
 
   async function handleBuyApi(agent, body, actor) {
     ledger.assertWritable();
+    // Validate the purchase contract before quoting so malformed caps
+    // fail fast (400) instead of burning a merchant challenge.
+    const { error: contractError } = normalizePurchaseContract(body);
+    if (contractError) return { status: 400, body: { error: contractError } };
     const quote = await fetchQuote(body.merchantId ?? null);
     const result = await createOrder(agent, {
       kind: 'paid_api',
@@ -656,11 +707,24 @@ export function createApp({
       taskId: body.taskId ?? null,
       idempotencyKey: body.idempotencyKey,
       quote,
+      // Purchase contract (guide 04), checked against this fresh quote
+      // inside createOrder before any reservation/payment.
+      maxAmountMinor: body.maxAmountMinor,
+      maxAmount: body.maxAmount,
+      expectedAsset: body.expectedAsset,
+      expectedMerchant: body.expectedMerchant,
+      expectedMerchantId: body.expectedMerchantId,
+      expectedResource: body.expectedResource,
+      resource: body.resource,
+      purchaseContract: body.purchaseContract,
     }, actor);
-    if (result.status !== 200 || result.body.status !== 'paid_pending_delivery') return result;
+    // Always return the fresh quote: on a contract denial the caller sees
+    // the new price that exceeded its authorized maximum.
+    const withQuote = { ...result, body: { ...result.body, quote, challenge: quote } };
+    if (result.status !== 200 || result.body.status !== 'paid_pending_delivery') return withQuote;
     const order = ledger.getOrder(result.body.orderId);
     const delivered = await deliverOrder(order, actor);
-    return { ...delivered, body: { ...delivered.body, decision: 'approved', challenge: quote } };
+    return { ...delivered, body: { ...delivered.body, decision: 'approved', quote, challenge: quote } };
   }
 
   async function handleApproval(id, action, actor) {
@@ -721,7 +785,23 @@ export function createApp({
     // until the chain settles or definitively fails, today's budget
     // shows this amount as reserved — including unknown outcomes.
     // The network call (executeOrder) stays outside the transaction.
+    // Re-check the bound purchase contract (guide 04): owner approval
+    // waives soft policy rules, never the user's per-purchase cap or the
+    // authorized asset/merchant/resource. Expiry was handled above (410).
+    const contractVerdict = evaluatePurchaseContract(order.purchaseContract, {
+      priceMinor: order.amountMinor, asset: order.asset,
+      recipient: order.recipient,
+      resource: order.quote?.resource ?? order.purchaseContract?.resource ?? null,
+      merchantId: order.merchantId,
+      expiresAt: null,
+    }, { now: nowDate(), checkExpiry: false });
     const outcome = ledger.tx(() => {
+      if (!contractVerdict.ok) {
+        if (!ledger.transitionApproval(id, 'blocked', actor)) return { kind: 'duplicate' };
+        ledger.updateOrder(order.id, { status: 'denied', reasons: contractVerdict.reasons });
+        ledger.setReservationStatus(order.id, 'released');
+        return { kind: 'blocked', reasons: contractVerdict.reasons };
+      }
       const freshAgent = ledger.getAgent(agent.id) ?? agent;
       const totals = totalsFor(freshAgent.id, order.asset, order.taskId, order.id);
       const hard = evaluateOwnerApproval(

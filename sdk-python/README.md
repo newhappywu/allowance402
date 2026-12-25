@@ -43,9 +43,20 @@ print(f"{budget.remaining_today} XLM left today")
 quote = client.get_quote()  # default merchant/resource
 print(f"Price: {quote.amount} {quote.asset['code']} ({quote.price_minor} stroops)")
 
-# One-call purchase of the paid API resource:
+# One-call purchase of the paid API resource, with a purchase contract:
+# this purchase may cost at most 0.6 XLM for exactly the quoted
+# asset/merchant/resource. A repriced quote above the cap is denied
+# before any reservation/payment (PaymentDeniedError result carries
+# contract_violation + the new quote); owner approval cannot raise the
+# cap. Omitting all contract fields keeps legacy behaviour.
 try:
-    result = client.buy_api(task_id="my-task")
+    result = client.buy_api(
+        task_id="my-task",
+        max_amount_minor=6_000_000,  # 0.6 XLM
+        expected_asset=quote.asset,
+        expected_merchant=quote.recipient,
+        resource=quote.resource,
+    )
     print(result.api_data)
 except NeedsApprovalError as err:
     print(f"Waiting on owner approval {err.approval_id}")

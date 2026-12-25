@@ -39,7 +39,14 @@ function sendJson(res, status, body) {
  * function, injectable for tests).
  *
  * Returns { server, state } where state.challenges is memo -> quote and
- * state.redeemed is the set of already-redeemed tx hashes.
+ * state.redeemed is the set of already-redeemed tx hashes. state.priceMinor
+ * / state.asset / state.data are read per-request, so a demo (or a real
+ * merchant repricing) can change the quote between a client's price check
+ * and its purchase — exactly what purchase contracts guard against.
+ * state.failDeliveries > 0 simulates a delivery outage: that many paid
+ * redemption attempts get HTTP 503 without marking the tx redeemed, so
+ * retry_delivery can recover the data with the same single payment.
+ * `data` may be an object or a function returning one (fresh timestamps).
  */
 export function createMerchant({
   chain,
@@ -66,6 +73,8 @@ export function createMerchant({
     priceMinor,
     asset,
     resource,
+    data,
+    failDeliveries: 0,
   };
 
   async function handlePaidResource(req, res) {
@@ -74,9 +83,9 @@ export function createMerchant({
     if (!credential) {
       const quote = createQuote({
         resource,
-        priceMinor,
-        asset,
-        recipient,
+        priceMinor: state.priceMinor,
+        asset: state.asset,
+        recipient: state.recipient,
         expiresAt: now() + quoteTtlMs,
       });
       state.challenges.set(quote.memo, quote);
@@ -114,6 +123,15 @@ export function createMerchant({
       }
     }
 
+    // Simulated delivery outage (paid, but data not delivered): the tx is
+    // NOT marked redeemed, so the same payment proof works on retry.
+    if (state.failDeliveries > 0) {
+      state.failDeliveries -= 1;
+      return sendJson(res, 503, {
+        error: 'delivery interrupted (simulated merchant outage); payment proof not redeemed, retry delivery',
+      });
+    }
+
     // Claim the hash synchronously before any await so two concurrent
     // retries with the same proof cannot both redeem it.
     state.redeeming.add(credential.txHash);
@@ -124,10 +142,11 @@ export function createMerchant({
         if (result.ok) {
           state.redeemed.add(credential.txHash);
           state.challenges.delete(quote.memo);
+          const served = typeof state.data === 'function' ? state.data() : state.data;
           const payload =
-            data && typeof data === 'object' && !Array.isArray(data)
-              ? { ...data, paidWithTx: credential.txHash }
-              : { value: data, paidWithTx: credential.txHash };
+            served && typeof served === 'object' && !Array.isArray(served)
+              ? { ...served, paidWithTx: credential.txHash }
+              : { value: served, paidWithTx: credential.txHash };
           return sendJson(res, 200, { data: payload });
         }
         failures.push(result.reasons);

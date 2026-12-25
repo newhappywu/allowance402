@@ -83,6 +83,19 @@ three, so each covers the others' failure modes:
    HTTP 402 challenge → on-chain payment → proof-of-payment retry flow, with
    amount + recipient + one-time memo verified on Horizon and replay
    protection. Agents get autonomous purchasing; owners keep the budget.
+4. **Per-purchase contracts (maxAmount).** A wallet daily limit is not the
+   same as "this purchase may cost at most 0.6 XLM". `buy_api` accepts
+   `maxAmountMinor` plus the expected asset (network/code/issuer), merchant
+   and resource from the quote; the server re-quotes and checks the contract
+   *before* reserving or paying. A price rise to 0.7 is denied with
+   "0.1 XLM above this purchase's authorized maximum" and the new quote —
+   never queued for owner approval, because approval must not raise the
+   user's per-purchase cap. Same code with a different issuer, a different
+   merchant/resource, or an expired quote are likewise denied. The contract
+   is bound to the order and re-checked on approval and `retry_delivery`.
+   **Legacy compatibility:** clients that send no contract fields behave
+   exactly as before (wallet policy only); a cap without `expectedAsset`
+   defaults to native XLM on stellar-testnet (fail closed).
 
 |  | Plain multisig wallet | Pure software limits (API keys / server checks) | Allowance402 |
 | --- | --- | --- | --- |
@@ -416,6 +429,14 @@ MIT
   consume another order's reservation.
 - MCP tools: `get_budget`, `get_quote`, `request_payment`, `buy_api`,
   `retry_delivery`, `get_order_result` (agent-scoped, no admin tools).
+- Purchase contracts on `buy_api` (SDKs + MCP + `POST /api/agent/buy-api`):
+  `maxAmountMinor` + expected asset/merchant/resource, enforced against the
+  fresh quote before reservation; see innovation point 4 above and
+  `test/layer2-04-contract.test.js`.
+- AI research-assistant task demo (budget → quote → capped purchase →
+  conclusion with source; price-rise denial; paid-but-delivery-interrupted
+  recovery with a single tx hash): [docs/ai-task-demo.md](docs/ai-task-demo.md)
+  and [docs/ai-task-demo.mp4](docs/ai-task-demo.mp4) (`npm run demo:ai-task`).
 - Real MCP-client end-to-end purchase on testnet with an independent
   merchant: auto-approved, approval-then-delivery, and over-budget denied
   scenarios with reconciliation table in

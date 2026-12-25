@@ -27,6 +27,9 @@ export function createPresenters({ totalsFor, chain }) {
       feeAsset: order.feeAsset,
       feeStatus: order.feeStatus,
       reasons: order.reasons,
+      // Purchase contract bound to this order (guide 04); null for
+      // legacy purchases made without per-purchase conditions.
+      purchaseContract: order.purchaseContract ?? null,
       delivery: order.delivery,
       ...extra,
     };
@@ -66,6 +69,7 @@ export function createPresenters({ totalsFor, chain }) {
             amountXlm: order.amount, amountMinor: order.amountMinor, asset: order.asset,
             recipient: order.recipient, category: order.category,
             purpose: order.purpose, taskId: order.taskId, memo: order.memo,
+            purchaseContract: order.purchaseContract ?? null,
           }
         : null,
       hash: order?.hash ?? null,

@@ -260,6 +260,12 @@ class PaymentResult:
     payment: Optional[Dict[str, Any]] = None
     api_response: Optional[Dict[str, Any]] = None
     delivery: Any = None
+    # Purchase contract bound to the order (None for legacy purchases),
+    # the fresh quote evaluated, and the violation on a contract denial
+    # (e.g. quote_above_max_amount with overByMinor).
+    purchase_contract: Optional[Dict[str, Any]] = None
+    quote: Optional[Dict[str, Any]] = None
+    contract_violation: Optional[Dict[str, Any]] = None
     raw: Dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -286,6 +292,9 @@ class PaymentResult:
             payment=data.get("payment"),
             api_response=data.get("apiResponse"),
             delivery=data.get("delivery"),
+            purchase_contract=data.get("purchaseContract"),
+            quote=data.get("quote"),
+            contract_violation=data.get("contractViolation"),
             raw=data,
         )
 
@@ -307,6 +316,7 @@ class Order:
     approval_id: Optional[str] = None
     delivery: Any = None
     reasons: List[str] = field(default_factory=list)
+    purchase_contract: Optional[Dict[str, Any]] = None
     created_at: Optional[str] = None
     updated_at: Optional[str] = None
     raw: Dict[str, Any] = field(default_factory=dict)
@@ -329,6 +339,7 @@ class Order:
             approval_id=data.get("approvalId"),
             delivery=data.get("delivery"),
             reasons=data.get("reasons") or [],
+            purchase_contract=data.get("purchaseContract"),
             created_at=data.get("createdAt"),
             updated_at=data.get("updatedAt"),
             raw=data,
@@ -548,6 +559,11 @@ class Allowance402Client:
         task_id: Optional[str] = None,
         idempotency_key: Optional[str] = None,
         *,
+        max_amount_minor: Optional[int] = None,
+        max_amount: Optional[Union[int, float, Decimal]] = None,
+        expected_asset: Optional[Asset] = None,
+        expected_merchant: Optional[str] = None,
+        resource: Optional[str] = None,
         raise_on_business: bool = True,
     ) -> PaymentResult:
         """Buy the paid API resource in one call: quote + pay + delivery.
@@ -556,7 +572,22 @@ class Allowance402Client:
         :class:`NeedsApprovalError` (or return the result when
         ``raise_on_business=False``, like the TypeScript SDK) and deliver
         later once the owner approves.
+
+        Purchase contract: ``max_amount_minor`` is this purchase's
+        authorized maximum price (6_000_000 = 0.6 XLM); pass
+        ``expected_asset`` / ``expected_merchant`` / ``resource`` from
+        :meth:`get_quote` to bind them too. A fresh quote above the
+        maximum (or with a different asset issuer, merchant or resource,
+        or expired) is denied before any reservation or payment -- owner
+        approval cannot raise the cap -- and the denied result carries
+        the new ``quote`` and ``contract_violation``. Omitting all
+        contract fields keeps legacy behaviour (wallet policy only).
         """
+        if max_amount_minor is not None:
+            if isinstance(max_amount_minor, bool) or not isinstance(max_amount_minor, int):
+                raise ValueError("max_amount_minor must be an int (minor units)")
+            if max_amount_minor <= 0:
+                raise ValueError("max_amount_minor must be positive")
         body: Dict[str, Any] = {
             "idempotencyKey": idempotency_key or str(uuid.uuid4())
         }
@@ -564,6 +595,16 @@ class Allowance402Client:
             body["merchantId"] = merchant_id
         if task_id is not None:
             body["taskId"] = task_id
+        if max_amount_minor is not None:
+            body["maxAmountMinor"] = max_amount_minor
+        if max_amount is not None:
+            body["maxAmount"] = float(max_amount)
+        if expected_asset is not None:
+            body["expectedAsset"] = expected_asset
+        if expected_merchant is not None:
+            body["expectedMerchant"] = expected_merchant
+        if resource is not None:
+            body["resource"] = resource
         return self._payment(
             "/api/agent/buy-api", body, raise_on_business=raise_on_business
         )

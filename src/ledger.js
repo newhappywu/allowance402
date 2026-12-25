@@ -55,7 +55,7 @@ CREATE TABLE IF NOT EXISTS orders (
   network TEXT NOT NULL,
   recipient TEXT NOT NULL, category TEXT, purpose TEXT, memo TEXT,
   task_id TEXT, merchant_id TEXT,
-  quote_json TEXT, approval_id TEXT,
+  quote_json TEXT, approval_id TEXT, purchase_contract_json TEXT,
   tx_hash TEXT UNIQUE, explorer_url TEXT, fee_minor INTEGER,
   fee_estimated_minor INTEGER, fee_actual_minor INTEGER,
   fee_asset TEXT, fee_status TEXT,
@@ -126,6 +126,7 @@ function rowToOrder(row) {
     taskId: row.task_id,
     merchantId: row.merchant_id,
     quote: row.quote_json ? JSON.parse(row.quote_json) : null,
+    purchaseContract: row.purchase_contract_json ? JSON.parse(row.purchase_contract_json) : null,
     approvalId: row.approval_id,
     hash: row.tx_hash,
     explorerUrl: row.explorer_url,
@@ -237,6 +238,10 @@ export class Ledger {
     const orderCols = this.db.prepare('PRAGMA table_info(orders)').all().map((c) => c.name);
     for (const [col, type] of [['fee_estimated_minor','INTEGER'],['fee_actual_minor','INTEGER'],['fee_asset','TEXT'],['fee_status','TEXT']]) {
       if (!orderCols.includes(col)) this.db.exec(`ALTER TABLE orders ADD COLUMN ${col} ${type}`);
+    }
+    // Purchase contract (guide 04): bound per-order buying conditions.
+    if (!orderCols.includes('purchase_contract_json')) {
+      this.db.exec('ALTER TABLE orders ADD COLUMN purchase_contract_json TEXT');
     }
     // Reservation attribution (guide 03): legacy rows default to the
     // order's creation time.
@@ -481,8 +486,8 @@ export class Ledger {
     this.db.prepare(
       `INSERT INTO orders(id,idempotency_key,agent_id,kind,status,decision,amount_minor,
          asset_code,asset_issuer,asset_decimals,network,recipient,category,purpose,memo,
-         task_id,merchant_id,quote_json,approval_id,reasons_json,actor,created_at,updated_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+         task_id,merchant_id,quote_json,approval_id,purchase_contract_json,reasons_json,actor,created_at,updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     ).run(
       order.id, order.idempotencyKey, order.agentId, order.kind ?? 'payment',
       order.status, order.decision ?? null, order.amountMinor,
@@ -490,6 +495,7 @@ export class Ledger {
       order.recipient, order.category ?? null, order.purpose ?? null, order.memo ?? null,
       order.taskId ?? null, order.merchantId ?? null,
       order.quote ? JSON.stringify(order.quote) : null, order.approvalId ?? null,
+      order.purchaseContract ? JSON.stringify(order.purchaseContract) : null,
       JSON.stringify(order.reasons ?? []), order.actor ?? null, at, at,
     );
     return this.getOrder(order.id);
@@ -511,6 +517,7 @@ export class Ledger {
     if (patch.reasons !== undefined) { sets.push('reasons_json = ?'); values.push(JSON.stringify(patch.reasons)); }
     if (patch.delivery !== undefined) { sets.push('delivery_json = ?'); values.push(JSON.stringify(patch.delivery)); }
     if (patch.quote !== undefined) { sets.push('quote_json = ?'); values.push(JSON.stringify(patch.quote)); }
+    if (patch.purchaseContract !== undefined) { sets.push('purchase_contract_json = ?'); values.push(patch.purchaseContract ? JSON.stringify(patch.purchaseContract) : null); }
     sets.push('updated_at = ?');
     values.push(nowIso(), id);
     this.db.prepare(`UPDATE orders SET ${sets.join(', ')} WHERE id = ?`).run(...values);

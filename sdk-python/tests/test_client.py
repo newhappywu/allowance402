@@ -100,6 +100,24 @@ class MockHandler(BaseHTTPRequestHandler):
                     "decision": "approved", "status": "paid_pending_delivery",
                     "orderId": "order-paid", "hash": "def456",
                 })
+            if body.get("taskId") == "contract-over":
+                return self._json(403, {
+                    "decision": "denied", "status": "denied",
+                    "orderId": "order-contract-denied",
+                    "reasons": ["quote 0.7 XLM is 0.1 XLM above this "
+                                "purchase's authorized maximum of 0.6 XLM"],
+                    "purchaseContract": {
+                        "maxAmountMinor": body.get("maxAmountMinor"),
+                        "expectedAsset": body.get("expectedAsset"),
+                        "merchantAddress": body.get("expectedMerchant"),
+                        "resource": body.get("resource"),
+                    },
+                    "quote": {"priceMinor": 7000000, "resource": "/insight"},
+                    "contractViolation": {
+                        "code": "quote_above_max_amount",
+                        "overByMinor": 1000000, "overBy": "0.1",
+                    },
+                })
             if body.get("taskId") == "needs-approval":
                 return self._json(202, {
                     "decision": "needs_approval", "orderId": "order-pending",
@@ -216,6 +234,35 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(err.decision, "needs_approval")
         self.assertEqual(err.order_id, "order-pending")
         self.assertEqual(err.approval_id, "approval-1")
+
+    def test_buy_api_purchase_contract_passed_and_violation_surfaced(self):
+        # Guide 04: max_amount_minor + expected asset/merchant/resource are
+        # sent; a contract denial raises PaymentDeniedError carrying the
+        # new quote and how far above the authorized maximum it is.
+        with self.assertRaises(PaymentDeniedError) as ctx:
+            self.client.buy_api(
+                task_id="contract-over",
+                max_amount_minor=6_000_000,
+                expected_asset={"network": "stellar-testnet",
+                                "code": "XLM", "issuer": None},
+                expected_merchant="GMERCHANT",
+                resource="/insight",
+            )
+        body = MockHandler.last_buy_body
+        self.assertEqual(body["maxAmountMinor"], 6_000_000)
+        self.assertEqual(body["expectedAsset"]["code"], "XLM")
+        self.assertEqual(body["expectedMerchant"], "GMERCHANT")
+        self.assertEqual(body["resource"], "/insight")
+        result = ctx.exception.result
+        self.assertEqual(result.contract_violation["code"],
+                         "quote_above_max_amount")
+        self.assertEqual(result.contract_violation["overByMinor"], 1_000_000)
+        self.assertEqual(result.quote["priceMinor"], 7_000_000)
+        self.assertEqual(result.purchase_contract["maxAmountMinor"], 6_000_000)
+        with self.assertRaises(ValueError):
+            self.client.buy_api(max_amount_minor=0)
+        with self.assertRaises(ValueError):
+            self.client.buy_api(max_amount_minor=0.6)
 
     def test_request_payment_needs_approval_and_denied(self):
         with self.assertRaises(NeedsApprovalError):

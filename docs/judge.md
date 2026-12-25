@@ -51,6 +51,24 @@ an on-chain contract. Everything is testnet — no real funds anywhere.
 The paid asset here is XLM; stablecoin MCP purchase is pending
 acceptance and is not claimed.
 
+## Purchase contract + AI task demo (guide 04/05)
+
+A wallet daily limit is not a per-purchase price cap. `buy_api` now takes
+a purchase contract — `maxAmountMinor` plus the expected asset
+(network/code/issuer), merchant and resource — checked against the fresh
+quote before any reservation or payment; owner approval cannot raise the
+cap. Recorded 2026-12-25 on testnet (research-assistant task, 5 XLM/day,
+0.6 XLM single-purchase cap, fixed sample data labelled as such):
+
+| Scenario | Order | Result | Verify |
+|---|---|---|---|
+| Merchant reprices 0.5 → 0.7 over the 0.6 cap | `ord-my2nrww2-23d8ebdc` | Denied: "0.1 XLM above this purchase's authorized maximum", budget unchanged, no hash | Session log in [ai-task-demo.md](ai-task-demo.md) |
+| Buy at 0.5 within the contract | `ord-my2nrwyx-88e016fb` | Delivered; assistant's conclusion cites the sample data + timestamp | [Horizon tx](https://horizon-testnet.stellar.org/transactions/55f18f3290fd576095d9b2dc4db4a5d1677f392a28e1fbad13fa85cfbdf6aa87) |
+| Paid, delivery interrupted, `retry_delivery` | `ord-my2ns012-f5a03e23` | Delivered after retry, exactly one hash before and after | [Horizon tx](https://horizon-testnet.stellar.org/transactions/d6125d0633655f5c5827e894d373d072ff23e1c4121fd30fcb5c8ff0680a8584) |
+
+Video: [ai-task-demo.mp4](ai-task-demo.mp4) (rendered, desensitized
+terminal session). Acceptance tests: `test/layer2-04-contract.test.js`.
+
 ## Developer: full testnet run
 
 Requires Node.js ≥ 22.5. All accounts are Stellar **testnet** accounts

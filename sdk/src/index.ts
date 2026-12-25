@@ -78,9 +78,53 @@ export interface PaymentInput {
   idempotencyKey?: string;
 }
 
+export interface PurchaseContract {
+  /** Authorized maximum price for this purchase, minor units. */
+  maxAmountMinor: number | null;
+  expectedAsset: Asset | null;
+  merchantId: string | null;
+  merchantAddress: string | null;
+  resource: string | null;
+}
+
+export interface ContractViolation {
+  code:
+    | 'quote_above_max_amount'
+    | 'asset_mismatch'
+    | 'asset_network_mismatch'
+    | 'merchant_mismatch'
+    | 'resource_mismatch'
+    | 'quote_expired';
+  reason: string;
+  maxAmountMinor?: number;
+  quotePriceMinor?: number;
+  /** How far above the authorized maximum the quote is, minor units. */
+  overByMinor?: number;
+  overBy?: string;
+  [key: string]: unknown;
+}
+
 export interface BuyApiInput {
   merchantId?: string;
   taskId?: string;
+  /**
+   * Purchase contract: authorized maximum price for THIS purchase in
+   * minor units (6000000 = 0.6 XLM). If the fresh merchant quote exceeds
+   * it — or expectedAsset/expectedMerchant/resource no longer match —
+   * the purchase is denied before any reservation or payment (never
+   * queued for owner approval; approval cannot raise this cap), and the
+   * result carries the new `quote` plus `contractViolation`. Omitting
+   * all contract fields keeps legacy behaviour (wallet policy only).
+   */
+  maxAmountMinor?: number;
+  /** Major-unit convenience for maxAmountMinor (e.g. 0.6). */
+  maxAmount?: number;
+  /** Asset authorized, from getQuote(); defaults to XLM/testnet with a cap. */
+  expectedAsset?: Asset | string;
+  /** Authorized merchant recipient address (quote.recipient). */
+  expectedMerchant?: string;
+  /** Authorized resource identifier (quote.resource). */
+  resource?: string;
   /** Auto-generated with crypto.randomUUID() when omitted. */
   idempotencyKey?: string;
 }
@@ -96,6 +140,11 @@ export interface PaymentResult {
   explorerUrl?: string;
   approvalId?: string;
   reasons?: string[];
+  /** Contract bound to the order (null for legacy purchases). */
+  purchaseContract?: PurchaseContract | null;
+  /** Fresh merchant quote evaluated for this purchase. */
+  quote?: Quote;
+  contractViolation?: ContractViolation;
   payment?: { hash?: string; [key: string]: unknown };
   apiResponse?: { data?: unknown; [key: string]: unknown };
   [key: string]: unknown;
@@ -128,6 +177,7 @@ export interface Order {
   approvalId?: string;
   delivery?: unknown;
   reasons?: string[];
+  purchaseContract?: PurchaseContract | null;
   createdAt: string;
   updatedAt: string;
   [key: string]: unknown;
@@ -268,6 +318,9 @@ export class Allowance402Client {
    * Buy the (paid) API resource in one call: quote + pay + delivery.
    * Approved results include `apiResponse.data`; over-threshold purchases
    * return needs_approval and deliver later once the owner approves.
+   * Pass `maxAmountMinor` (+ expectedAsset/expectedMerchant/resource from
+   * getQuote) as a purchase contract: a quote above the authorized
+   * maximum is denied outright with the new quote in the result.
    */
   async buyApi(input: BuyApiInput = {}): Promise<PaymentResult> {
     const body: BuyApiInput = {

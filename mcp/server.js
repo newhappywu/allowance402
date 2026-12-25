@@ -101,13 +101,50 @@ const TOOLS = [
       'pay from this agent\'s allowance if policy allows, and return the delivered ' +
       'data. Above the approval threshold it returns decision "needs_approval" ' +
       'with orderId and approvalId; after the owner approves, poll ' +
-      'get_order_result or call retry_delivery. Reuse the same idempotencyKey ' +
-      'when retrying the same purchase so it never double-pays.',
+      'get_order_result or call retry_delivery. If payment settles but ' +
+      'delivery is interrupted it returns status "paid_pending_delivery" ' +
+      'with the tx hash — call retry_delivery, never pay again. ' +
+      'Reuse the same idempotencyKey ' +
+      'when retrying the same purchase so it never double-pays. ' +
+      'Purchase contract: pass maxAmountMinor (this purchase\'s authorized ' +
+      'maximum, e.g. 6000000 = 0.6 XLM) plus expectedAsset/expectedMerchant/' +
+      'resource from get_quote; if the fresh quote exceeds the maximum or ' +
+      'the asset/merchant/resource changed, the purchase is denied before ' +
+      'any reservation or payment, with the new quote and the amount above ' +
+      'the authorized maximum in the result. Owner approval cannot raise ' +
+      'maxAmountMinor. Omitting all contract fields keeps legacy behaviour ' +
+      '(wallet policy limits only).',
     inputSchema: {
       type: 'object',
       properties: {
         merchantId: { type: 'string', description: 'Merchant identifier (optional).' },
         taskId: { type: 'string', description: 'Caller task identifier (optional).' },
+        maxAmountMinor: {
+          type: 'integer',
+          description: 'Authorized maximum price for THIS purchase in minor units (stroops; 6000000 = 0.6 XLM). Quote above this is denied, not queued for approval.',
+        },
+        maxAmount: {
+          type: 'number',
+          description: 'Authorized maximum price in major units (e.g. 0.6). Prefer maxAmountMinor for exactness.',
+        },
+        expectedAsset: {
+          type: 'object',
+          description: 'Asset this purchase authorizes: {network, code, issuer} from get_quote. Same code with a different issuer is denied. Defaults to native XLM on stellar-testnet when only maxAmountMinor is given.',
+          properties: {
+            network: { type: 'string' },
+            code: { type: 'string' },
+            issuer: { type: ['string', 'null'] },
+          },
+          additionalProperties: true,
+        },
+        expectedMerchant: {
+          type: 'string',
+          description: 'Authorized merchant recipient address (payTo from get_quote). A different recipient is denied.',
+        },
+        resource: {
+          type: 'string',
+          description: 'Authorized resource identifier from get_quote. A different resource is denied.',
+        },
         idempotencyKey: {
           type: 'string',
           description: 'Idempotency key; auto-generated when omitted. Reuse the same key when retrying the same purchase.',
@@ -175,11 +212,14 @@ async function apiRequest(method, path, body) {
       parsed = text;
     }
   }
-  // 202 (needs approval) and 403 with a business decision (denied) are
-  // normal payment outcomes, returned to the caller as regular results.
+  // 202 (needs approval), 403 with a business decision (denied) and 502
+  // paid-but-delivery-failed are normal payment outcomes, returned to the
+  // caller as regular results — the agent needs the orderId/hash from a
+  // paid_pending_delivery result to call retry_delivery (guide 05).
   const isBusinessResult =
     parsed !== null && typeof parsed === 'object' && ('decision' in parsed || 'orderId' in parsed);
-  if (res.ok || ([403, 410].includes(res.status) && isBusinessResult)) {
+  if (res.ok || ([403, 410].includes(res.status) && isBusinessResult)
+      || (res.status === 502 && isBusinessResult && parsed.status === 'paid_pending_delivery')) {
     return parsed;
   }
   const detail =

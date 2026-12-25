@@ -52,12 +52,17 @@ const { server } = createMerchant({
   priceMinor,
   asset: XLM_ASSET,
   resource,
-  data: {
+  // Fixed sample dataset, clearly labelled — not live market data. The
+  // timestamp is when this sample payload was served.
+  data: () => ({
     insight:
       'Stellar settles in ~5 seconds for a fraction of a cent, which makes ' +
       'per-request agent payments practical where card rails are not.',
-    source: 'allowance402 independent merchant (testnet demo data)',
-  },
+    dataset: 'fixed sample data (not live)',
+    sample: true,
+    generatedAt: new Date().toISOString(),
+    source: 'allowance402 independent merchant (testnet sample data)',
+  }),
 });
 
 server.listen(port, () => {
