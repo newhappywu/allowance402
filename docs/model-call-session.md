@@ -1,5 +1,13 @@
 # Live model-call session — Allowance402 on Stellar testnet
 
+> **Dataset note (updated later):** this historical session delivered the
+> then-current fixed sample dataset, labelled as such below. The merchant
+> has since switched to a sourced dataset — actual fees of recent testnet
+> transactions fetched from Horizon at delivery time, with source URL,
+> timestamp and aggregation method (`src/fee-dataset.js`); see the latest
+> run in [ai-task-demo.md](ai-task-demo.md). This session record is kept
+> unchanged as evidence of that batch.
+
 Recorded 2026-12-25 07:32–07:33 UTC (15:32–15:33 Asia/Shanghai). Video:
 [model-call.mp4](model-call.mp4) (36 s, 1280×720, rendered terminal session
 with English MODEL / POLICY / MERCHANT / STELLAR labels; frames checked for

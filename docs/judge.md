@@ -277,3 +277,48 @@ recovered       : order=ord-my2oqyb9-b9446007 paid=0.5 XLM tx=a742fa65…e59b7b 
 The demo run above is a new testnet run in the clean checkout (its
 generated session files stayed in the clone; the committed evidence
 table above is unchanged and CI-checked against `evidence.json`).
+
+### Clean-checkout reproduction — re-run 2026-12-25 (award-roadmap round)
+
+Fresh `git clone` at commit **`c273b44`** (render dependency checks +
+run-scoped logs, sourced Horizon fee dataset, replay batches), real output:
+
+```text
+$ npm ci                      # ok
+$ npm run build:sdk           # tsc, exit 0
+$ npm test
+ℹ tests 155
+ℹ pass 155
+ℹ fail 0
+$ cd sdk-python && python3 -m unittest discover -s tests
+Ran 18 tests in 0.637s
+OK
+```
+
+New testnet demo batches run in the main checkout the same day (separate
+batch; budgets do not add to the tables above):
+
+```text
+$ npm run demo:ai-task        # run 20261225T091011Z-2ca256, video rendered
+denied over cap : order=ord-my2rsc7u-84185c94 quote=0.7 max=0.6 hash=none
+delivered       : order=ord-my2rscas-eff68c35 paid=0.5 XLM tx=77c3ad68e69d...9c2fdb
+recovered       : order=ord-my2rshde-c74411fa paid=0.5 XLM tx=7c14dc083b8a...522c40 (one hash)
+dataset         : stellar-testnet recent transaction fees (Horizon),
+                  count=20 medianFee=24918 stroops, source URL + method
+                  in payload (src/fee-dataset.js)
+$ npm run demo:mcp
+A auto     ord-my2rt2nl-6e813b67 tx=218319c3... delivered fee=100
+B approval ord-my2rt4ud-be8d5712 tx=a9a5a675... delivered fee=100
+C denied   ord-my2rt7vs-bdfdf6a5 (none) denied, remaining today 0.1 XLM
+E2E PASSED
+```
+
+Full records: [ai-task-demo.md](ai-task-demo.md) ·
+[mcp-e2e-session.md](mcp-e2e-session.md). Video export is decoupled from
+payment: `npm run render:ai-task -- --run <runId>` re-renders from the
+saved desensitized log without new transactions; missing
+Python/Pillow/FFmpeg produces install guidance instead of overwriting the
+previous video.
+
+Link check the same day: every local relative link in `README.md` and
+this page resolves, and all 43 external URLs returned HTTP 200/301/302.

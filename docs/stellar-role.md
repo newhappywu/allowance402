@@ -102,9 +102,11 @@ delivered payload's `paidWithTx` equal to the order hash.
   [b4c736872651ddc65798ae27994a41d5dd0e18445daf06bb57be9400dd11fe0d](https://stellar.expert/explorer/testnet/tx/b4c736872651ddc65798ae27994a41d5dd0e18445daf06bb57be9400dd11fe0d)
   (2026-12-25, testnet) paid 0.5 XLM with `feeActualMinor=100` stroops,
   `feeStatus=actual` — parsed from Horizon's `fee_charged`
-  (`parseFeeCharged`, `src/chain.js`), not estimated. (The "fee 100
-  stroops" inside the delivered sample payload is sample content; the fee
-  above is the measured one.)
+  (`parseFeeCharged`, `src/chain.js`), not estimated. (That session's
+  delivered payload was the then-current fixed sample; the merchant now
+  serves a sourced Horizon fee dataset — see `src/fee-dataset.js` and
+  [ai-task-demo.md](ai-task-demo.md). The fee above is the measured
+  on-chain fee of the payment itself.)
 - **Measured delivery time**: the `buy_api` MCP call that bought and
   delivered took **2386 ms** client-observed, end to end: fresh quote →
   policy/contract check → Stellar testnet submission → merchant Horizon
