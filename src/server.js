@@ -28,6 +28,8 @@ import {
   createPolicy, evaluatePayment, evaluateOwnerApproval, fromStroops,
 } from './policy.js';
 import { chainFromEnv } from './chain.js';
+import { costReport as costReportRows, ledgerCsv as ledgerCsvRows } from './reports.js';
+import { createPresenters } from './presenters.js';
 import { Ledger, newId } from './ledger.js';
 import { auditToCsv } from './audit-csv.js';
 import { loadEnv, ROOT, ENV_PATH } from './env.js';
@@ -160,6 +162,9 @@ export function createApp({
     };
   }
 
+  const { orderResult, publicAgent, publicApproval, budgetFor } =
+    createPresenters({ totalsFor, chain });
+
   /** Trusted merchant directory verdict (07). */
   function merchantMatch({ recipient, category, asset, merchantId }) {
     const merchants = ledger.listMerchants();
@@ -204,33 +209,6 @@ export function createApp({
       };
     }
     return { ok: true, reasons: [], merchant: match };
-  }
-
-  function orderResult(order, extra = {}) {
-    return {
-      decision: order.decision,
-      status: order.status,
-      orderId: order.id,
-      approvalId: order.approvalId,
-      agentId: order.agentId,
-      amountMinor: order.amountMinor,
-      amount: order.amount,
-      amountXlm: order.asset.code === 'XLM' ? order.amount : undefined,
-      asset: order.asset,
-      recipient: order.recipient,
-      category: order.category,
-      taskId: order.taskId,
-      hash: order.hash,
-      explorerUrl: order.explorerUrl,
-      feeMinor: order.feeMinor,
-      feeEstimatedMinor: order.feeEstimatedMinor,
-      feeActualMinor: order.feeActualMinor,
-      feeAsset: order.feeAsset,
-      feeStatus: order.feeStatus,
-      reasons: order.reasons,
-      delivery: order.delivery,
-      ...extra,
-    };
   }
 
   async function walletBalanceMinor(agent, asset) {
@@ -853,46 +831,6 @@ export function createApp({
     };
   }
 
-  function publicAgent(agent) {
-    const totals = totalsFor(agent.id, XLM_ASSET);
-    return {
-      id: agent.id,
-      name: agent.name,
-      frozen: agent.frozen,
-      policy: agent.policy,
-      spentTodayXlm: totals.spentTodayXlm,
-      reservedTodayXlm: totals.reservedTodayXlm,
-      spentMonthXlm: totals.spentMonthXlm,
-      reservedMonthXlm: totals.reservedMonthXlm,
-      hotWalletCapXlm: agent.hotCapMinor / 1e7,
-      walletMode: agent.walletMode,
-      publicKey: agent.publicKey ?? chain.agentAccount?.(agent.id),
-      createdAt: agent.createdAt,
-    };
-  }
-
-  function publicApproval(approval) {
-    const order = approval.order;
-    return {
-      id: approval.id,
-      orderId: approval.orderId,
-      agentId: approval.agentId,
-      status: approval.status,
-      reasons: approval.reasons,
-      createdAt: approval.createdAt,
-      decidedAt: approval.decidedAt,
-      decidedBy: approval.decidedBy,
-      request: order
-        ? {
-            amountXlm: order.amount, amountMinor: order.amountMinor, asset: order.asset,
-            recipient: order.recipient, category: order.category,
-            purpose: order.purpose, taskId: order.taskId, memo: order.memo,
-          }
-        : null,
-      hash: order?.hash ?? null,
-    };
-  }
-
   async function publicState() {
     const agents = ledger.listAgents().map(publicAgent);
     const balances = {};
@@ -927,88 +865,8 @@ export function createApp({
     };
   }
 
-  function budgetFor(agent) {
-    const totals = totalsFor(agent.id, XLM_ASSET);
-    return {
-      agentId: agent.id,
-      name: agent.name,
-      frozen: agent.frozen,
-      walletMode: agent.walletMode,
-      publicKey: agent.publicKey ?? chain.agentAccount?.(agent.id),
-      asset: 'XLM',
-      dailyLimit: agent.policy.dailyLimitXlm,
-      spentToday: totals.spentTodayXlm,
-      reservedToday: totals.reservedTodayXlm,
-      remainingToday: Math.max(0, agent.policy.dailyLimitXlm - totals.spentTodayXlm - totals.reservedTodayXlm),
-      monthlyLimit: agent.policy.monthlyLimitXlm,
-      spentThisMonth: totals.spentMonthXlm,
-      reservedThisMonth: totals.reservedMonthXlm,
-      remainingThisMonth: agent.policy.monthlyLimitXlm === null
-        ? null
-        : Math.max(0, agent.policy.monthlyLimitXlm - totals.spentMonthXlm - totals.reservedMonthXlm),
-      taskLimit: agent.policy.taskLimitXlm,
-      approvalThreshold: agent.policy.approvalThresholdXlm,
-      perTxLimit: agent.policy.perTxLimitXlm,
-      hotWalletCapXlm: agent.hotCapMinor / 1e7,
-    };
-  }
-
-  function costReport(groupBy) {
-    const orders = ledger.listOrders({ limit: 10000 });
-    const groups = new Map();
-    for (const order of orders) {
-      const key = groupBy === 'task'
-        ? (order.taskId ?? '(no task)')
-        : groupBy === 'merchant'
-          ? (order.merchantId ?? order.recipient)
-          : order.agentId;
-      const asset = assetKey(order.asset);
-      const groupKey = `${key}|${asset}`;
-      if (!groups.has(groupKey)) {
-        groups.set(groupKey, {
-          group: key, asset, settledMinor: 0, reservedMinor: 0,
-          feesMinor: 0, feesActualMinor: 0, feesPendingCount: 0, feeAsset: 'XLM', orders: 0,
-        });
-      }
-      const group = groups.get(groupKey);
-      group.orders += 1;
-      if (['settled', 'delivered', 'paid_pending_delivery'].includes(order.status)) {
-        group.settledMinor += order.amountMinor;
-        group.feesMinor += order.feeActualMinor ?? order.feeMinor ?? 0;
-        if (order.feeActualMinor != null) group.feesActualMinor += order.feeActualMinor;
-        else if (order.feeStatus === 'pending_reconcile') group.feesPendingCount += 1;
-      } else if (['reserved', 'pending_approval', 'submitting', 'unknown'].includes(order.status)) {
-        group.reservedMinor += order.amountMinor;
-      }
-    }
-    return [...groups.values()].map((g) => ({
-      ...g,
-      settled: minorToAmountString(g.settledMinor),
-      reserved: minorToAmountString(g.reservedMinor),
-      fees: minorToAmountString(g.feesMinor),
-    }));
-  }
-
-  function ledgerCsv() {
-    const columns = [
-      'orderId', 'createdAt', 'settledAt', 'agentId', 'kind', 'status', 'decision',
-      'amountMinor', 'amount', 'asset', 'feeMinor', 'feeEstimatedMinor', 'feeActualMinor', 'feeAsset', 'feeStatus', 'recipient', 'category',
-      'purpose', 'taskId', 'merchantId', 'approvalId', 'hash', 'idempotencyKey',
-    ];
-    const escape = (v) => {
-      const text = v === null || v === undefined ? '' : String(v);
-      return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
-    };
-    const rows = ledger.listOrders({ limit: 10000 }).reverse().map((o) =>
-      [
-        o.id, o.createdAt, o.settledAt, o.agentId, o.kind, o.status, o.decision,
-        o.amountMinor, minorToAmountString(o.amountMinor), assetKey(o.asset),
-        o.feeMinor, o.feeEstimatedMinor, o.feeActualMinor, o.feeAsset, o.feeStatus, o.recipient, o.category, o.purpose, o.taskId, o.merchantId,
-        o.approvalId, o.hash, o.idempotencyKey,
-      ].map(escape).join(','),
-    );
-    return [columns.join(','), ...rows].join('\r\n') + '\r\n';
-  }
+  const costReport = (groupBy) => costReportRows(ledger.listOrders({ limit: 10000 }), groupBy);
+  const ledgerCsv = () => ledgerCsvRows(ledger.listOrders({ limit: 10000 }));
 
   // ---- HTTP layer ---------------------------------------------------------
   const server = httpCreateServer(async (req, res) => {
