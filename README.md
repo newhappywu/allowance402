@@ -17,20 +17,21 @@ Built for **Stellar Hacks: Full Orbit** (DoraHacks). Everything runs on
 
 ## Quick start (3 steps)
 
-Requires Node.js ≥ 20. One dependency (`@stellar/stellar-sdk`).
+Requires Node.js ≥ 22.5 (built-in `node:sqlite`). One runtime dependency (`@stellar/stellar-sdk`).
 
 ```bash
 npm install
-npm run setup:testnet   # creates + funds testnet accounts, writes local .env
-npm start               # dashboard at http://localhost:4020
+npm run setup:testnet   # creates + funds testnet accounts + USD issuer, writes local .env
+npm start               # dashboard at http://127.0.0.1:4020 (paste ADMIN_TOKEN from .env)
 ```
 
 Or verify everything end to end on live testnet with one command:
 
 ```bash
-npm run demo   # auto-approve, approval queue, x402, multi-agent,
-               # kill switch, refill, CSV export, restart persistence
-npm test       # 28 tests, mock chain, no network
+npm run demo   # auth, idempotency, approvals, independent-merchant x402,
+               # per-agent wallets, kill switch, refill, USD stablecoin,
+               # SDK purchase, cost report, restart persistence (testnet)
+npm test       # mock-chain test suite, no network
 ```
 
 ## Demo
@@ -136,25 +137,57 @@ software behaving.
    The agent pays on testnet and retries with `X-Payment-Tx: <hash>`; the
    server verifies amount, recipient, and memo against Horizon, rejects
    replayed hashes, and only then returns data.
-7. **Durable state + audit export**
-   Policies, counters, approvals, audit log, used payment hashes and open
-   402 challenges persist to `data/state.json` (atomic writes, gitignored,
-   no secrets) and survive restarts; a corrupt file is quarantined, not
-   silently dropped. `GET /api/audit.csv` downloads the full ledger.
-8. **Owner dashboard** (vanilla HTML/CSS/JS, no build step)
+7. **Recoverable SQLite ledger + audit/ledger export**
+   Agents, orders, budget reservations, approvals, merchant directory,
+   redeemed hashes, challenges and audit live in `data/ledger.db`
+   (`node:sqlite`, gitignored, no secrets). Legacy `data/state.json` is
+   backed up then migrated with totals intact; a corrupt ledger switches
+   to read-only mode and pauses payments (503) until an admin restores a
+   backup and reconciles. `GET /api/audit.csv` and `GET /api/ledger.csv`
+   download the audit trail and the order ledger.
+8. **Auth separation**
+   Admin bearer token for owner operations (policy, approvals, freeze,
+   refill, merchants, reports); per-agent bearer tokens that can only
+   spend/read as that agent. No credential → 401, agent token on an admin
+   route → 403. The server binds `127.0.0.1` by default; admin actions are
+   audit-logged with actor and timestamp.
+9. **Reservations, idempotency, unknown-outcome recovery**
+   Every payment is an order with a unique idempotency key; budget is
+   reserved in the same SQLite transaction that checks settled + reserved
+   against daily/monthly/per-task hard caps, so concurrent requests
+   cannot overspend and retries/duplicate approvals never double-pay.
+   Orders persist before chain submission; a timeout parks the order as
+   `unknown` with its reservation held until reconciliation against
+   Horizon settles or definitively fails it exactly once.
+10. **Trusted merchant directory**
+    Recipient + category + asset are bound by owner-registered merchant
+    entries. Missing category, category mismatch, unknown recipient or a
+    changed merchant address all route to owner approval with reasons —
+    never auto-pay.
+11. **Stablecoin budgets, SDK + MCP, cost reports**
+    Orders bind network + asset code + issuer + decimals and are accounted
+    per asset in integer minor units; testnet USD (setup-issued) works
+    alongside XLM, and same-code/different-issuer assets never settle a
+    quote. A TypeScript SDK (`sdk/`) and MCP tools (`mcp/`, budget / quote
+    / payment / order result — no admin tools) let a real agent buy within
+    budget. Monthly + per-task caps and cost reports by agent/task/
+    merchant (settled vs reserved vs fees) close the loop.
+12. **Owner dashboard** (vanilla HTML/CSS/JS, no build step)
    Agent switcher/creator, policy editor, purchase simulator, approval
    queue, kill switch, refill button, CSV export, and an audit log linking
    every payment to the explorer.
 
 ### Multi-agent
 
-Agents share the one capped on-chain hot wallet created at setup (a single
-secret in `.env`); per-agent limits are enforced by the policy engine plus
-per-agent accounting, and the shared balance still bounds total exposure.
-This is a deliberate tradeoff: generating a fresh testnet account per agent
-would mean writing new secrets into the state file, which is exactly what
-this design avoids. The roadmap item is per-agent accounts / multisig
-signers, where each agent's cap becomes its own on-chain balance.
+Each agent gets its **own capped testnet account** (created and swept to
+its cap at agent creation; the secret is appended to the local `.env`,
+never the ledger), its own policy, monthly/task budgets, kill switch and
+API token. Payments sign from the agent's own wallet, refill targets that
+wallet, and freezing one agent does not affect the others. If independent
+wallet creation fails (e.g. Friendbot unavailable), the agent falls back
+to the shared hot wallet and is **labelled `shared`** in the API and
+dashboard ("shared balance, independent budget"); total active
+reservations are then bounded by the shared balance.
 
 ## Run it
 
@@ -164,7 +197,7 @@ npm run setup:testnet   # creates + funds testnet accounts, writes local .env
 npm start               # dashboard at http://localhost:4020
 ```
 
-State persists to `data/state.json` by default (override with `DATA_FILE`).
+State persists to the SQLite ledger `data/ledger.db` by default (override with `DATA_FILE`; a legacy `data/state.json` is backed up and migrated automatically).
 
 `npm run demo` performs, against live Stellar testnet:
 
@@ -292,11 +325,12 @@ Real:
 Mocked / simplified for the hackathon:
 
 - **Testnet only.** No mainnet, no real money, no KYC.
-- Agent/owner authentication is absent — the dashboard and APIs assume a
-  trusted local operator. Production needs signed agent requests and owner
-  auth (e.g. wallet signature / passkeys).
-- Agents share one on-chain hot wallet (see "Multi-agent"); per-agent caps
-  are policy + accounting enforced, total exposure is balance-bounded.
+- Authentication is bearer tokens (admin + per-agent) over a
+  localhost-bound server — appropriate for local/single-operator use, not
+  a public deployment. Production needs TLS, token rotation/revocation
+  and ideally signed agent requests / passkey owner approval.
+- Per-agent wallets are independent testnet accounts; the shared-wallet
+  fallback only appears if wallet creation fails and is labelled as such.
 - The "merchant" and paid-API data are demos; the payment/verification path
   is the product.
 - Hot-wallet cap is enforced by balance + policy, not yet by on-chain
@@ -306,9 +340,10 @@ Mocked / simplified for the hackathon:
 
 - The agent never holds owner keys; its hot wallet holds only the allowance,
   so worst-case loss is bounded by the cap, and by the daily limit in policy.
-- Secrets are generated locally, written to `.env` with mode `600`, covered
-  by `.gitignore`, and never printed or committed. Runtime state
-  (`data/state.json`) is gitignored and contains no secrets.
+- Secrets and API tokens are generated locally, written to `.env` with mode
+  `600`, covered by `.gitignore`, and never printed or committed. The
+  SQLite ledger (`data/ledger.db`) is gitignored and contains no secrets
+  or tokens (a test asserts this).
 - Owner approval re-checks hard caps at approval time (state may have moved
   since the request was queued), and a frozen agent cannot be approved.
 - Refill is clamped to the cap headroom — it restores the allowance, it

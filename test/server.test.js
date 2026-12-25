@@ -9,7 +9,7 @@ let chain;
 
 before(async () => {
   chain = await new MockChain().init();
-  ({ server } = createApp({ chain }));
+  ({ server } = createApp({ chain, auth: { adminToken: 'test-admin', agentTokens: { default: 'test-agent' } } }));
   await new Promise((resolve) => server.listen(0, resolve));
   base = `http://127.0.0.1:${server.address().port}`;
 });
@@ -19,7 +19,7 @@ after(() => server.close());
 async function call(method, path, body, headers = {}) {
   const res = await fetch(`${base}${path}`, {
     method,
-    headers: { 'Content-Type': 'application/json', ...headers },
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer test-admin', ...headers },
     body: body ? JSON.stringify(body) : undefined,
   });
   return { status: res.status, json: await res.json().catch(() => ({})) };
@@ -46,9 +46,12 @@ test('large payment queues for approval, owner approval executes it', async () =
   assert.equal(ok.status, 200);
   assert.equal(ok.json.status, 'approved');
   assert.ok(ok.json.hash);
-  // Approving twice must not double-pay.
+  // Approving twice must not double-pay; the duplicate returns the
+  // original outcome instead of executing again (checklist 03).
   const again = await call('POST', `/api/approvals/${r.json.approvalId}/approve`);
-  assert.equal(again.status, 404);
+  assert.equal(again.status, 200);
+  assert.equal(again.json.duplicate, true);
+  assert.equal(again.json.hash, ok.json.hash);
 });
 
 test('owner can reject a queued payment', async () => {

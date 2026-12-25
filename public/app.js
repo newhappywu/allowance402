@@ -9,13 +9,25 @@ let currentAgents = [];
 const activeAgent = () =>
   currentAgents.find((a) => a.id === selectedAgentId) ?? currentAgents[0];
 
+const adminToken = () => sessionStorage.getItem('a402-admin-token') ?? '';
 async function api(method, path, body) {
   const res = await fetch(path, {
     method,
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      ...(adminToken() ? { Authorization: `Bearer ${adminToken()}` } : {}),
+    },
     body: body ? JSON.stringify(body) : undefined,
   });
   return { status: res.status, json: await res.json().catch(() => ({})) };
+}
+async function downloadCsv(path, filename) {
+  const res = await fetch(path, { headers: { Authorization: `Bearer ${adminToken()}` } });
+  if (!res.ok) { showResult('Export', res.status, { error: 'sign in as admin first' }); return; }
+  const url = URL.createObjectURL(await res.blob());
+  const a = document.createElement('a');
+  a.href = url; a.download = filename; a.click();
+  URL.revokeObjectURL(url);
 }
 
 function showResult(label, status, json) {
@@ -23,7 +35,13 @@ function showResult(label, status, json) {
 }
 
 async function refresh() {
-  const { json: s } = await api('GET', '/api/state');
+  const { status, json: s } = await api('GET', '/api/state');
+  if (status === 401) {
+    $('authMsg').textContent = 'Not signed in — paste ADMIN_TOKEN from the local .env.';
+    $('modeBadge').textContent = '🔒 sign-in required';
+    return;
+  }
+  $('authMsg').textContent = 'Signed in as admin.';
   currentAgents = s.agents ?? [];
   if (!currentAgents.some((a) => a.id === selectedAgentId)) {
     selectedAgentId = currentAgents[0]?.id ?? null;
@@ -43,22 +61,28 @@ async function refresh() {
   $('freezeAgent').textContent = agent.frozen
     ? `Unfreeze ${agent.name}`
     : `Freeze ${agent.name} (kill switch)`;
-  $('agentBalance').textContent = fmt(s.balances.agent);
+  $('agentBalance').textContent = fmt(agent.balanceXlm ?? s.balances.agent);
   $('ownerBalance').textContent = fmt(s.balances.owner);
-  $('agentKey').textContent = s.accounts.agent;
+  $('agentKey').textContent = agent.publicKey ?? s.accounts.agent;
   $('ownerKey').textContent = s.accounts.owner;
   $('agentHint').textContent =
-    `${agent.name}: cap ${agent.hotWalletCapXlm} XLM` +
-    (agent.frozen ? ' · ❄ FROZEN — all payments denied' : ' · capped allowance, spends only from here');
+    `${agent.name}: cap ${agent.hotWalletCapXlm} XLM · ` +
+    (agent.walletMode === 'independent'
+      ? 'independent wallet (own capped account)'
+      : 'SHARED wallet balance, independent budget') +
+    (agent.frozen ? ' · ❄ FROZEN — all payments denied' : '');
   $('spentToday').textContent = fmt(agent.spentTodayXlm);
   const pct = Math.min(100, (agent.spentTodayXlm / agent.policy.dailyLimitXlm) * 100 || 0);
   $('spentBar').style.width = `${pct}%`;
   $('dailyHint').textContent =
-    `${agent.name} daily limit ${agent.policy.dailyLimitXlm} XLM · auto-approve up to ` +
-    `${agent.policy.approvalThresholdXlm} XLM · per-tx hard cap ${agent.policy.perTxLimitXlm} XLM`;
+    `${agent.name} daily ${agent.policy.dailyLimitXlm} · monthly ${agent.policy.monthlyLimitXlm ?? '—'} · ` +
+    `reserved today ${agent.reservedTodayXlm} · auto-approve up to ${agent.policy.approvalThresholdXlm} · ` +
+    `per-tx hard cap ${agent.policy.perTxLimitXlm} XLM`;
 
   if (document.activeElement?.tagName !== 'INPUT') {
     $('dailyLimit').value = agent.policy.dailyLimitXlm;
+    $('monthlyLimit').value = agent.policy.monthlyLimitXlm ?? '';
+    $('taskLimit').value = agent.policy.taskLimitXlm ?? '';
     $('perTxLimit').value = agent.policy.perTxLimitXlm;
     $('approvalThreshold').value = agent.policy.approvalThresholdXlm;
     $('allowedCategories').value = agent.policy.allowedCategories.join(', ');
@@ -80,6 +104,15 @@ async function refresh() {
         )
         .join('')
     : '<p class="hint">Nothing waiting. Payments above the threshold will queue here.</p>';
+
+  $('merchants').innerHTML = (s.merchants ?? []).length
+    ? s.merchants.map((m) => `<div class="item"><div><strong>${esc(m.name)}</strong> · ${esc(m.category)} · ${esc(m.asset.code)}<br><span class="mono small">${esc(m.address)}</span></div></div>`).join('')
+    : '<p class="hint">No trusted merchants.</p>';
+  const report = await api('GET', '/api/reports/costs?groupBy=agent');
+  $('report').innerHTML = report.json.groups?.length
+    ? '<h3>Cost report by agent</h3>' + report.json.groups.map((g) =>
+        `<div class="item"><div>${esc(g.group)} · ${esc(g.asset)} — settled ${esc(g.settled)}, reserved ${esc(g.reserved)}, fees ${esc(g.fees)}</div></div>`).join('')
+    : '';
 
   $('audit').innerHTML = s.audit.length
     ? s.audit
@@ -146,6 +179,8 @@ $('savePolicy').onclick = async () => {
   const r = await api('POST', '/api/policy', {
     agentId: selectedAgentId,
     dailyLimitXlm: Number($('dailyLimit').value),
+    monthlyLimitXlm: $('monthlyLimit').value === '' ? null : Number($('monthlyLimit').value),
+    taskLimitXlm: $('taskLimit').value === '' ? null : Number($('taskLimit').value),
     perTxLimitXlm: Number($('perTxLimit').value),
     approvalThresholdXlm: Number($('approvalThreshold').value),
     allowedCategories: $('allowedCategories').value.split(',').map((s) => s.trim()).filter(Boolean),
@@ -173,5 +208,12 @@ $('buyApi').onclick = async () => {
   refresh();
 };
 
+$('saveToken').onclick = () => {
+  sessionStorage.setItem('a402-admin-token', $('adminToken').value.trim());
+  $('adminToken').value = '';
+  refresh();
+};
+$('exportCsv').onclick = () => downloadCsv('/api/audit.csv', 'allowance402-audit.csv');
+$('exportLedger').onclick = () => downloadCsv('/api/ledger.csv', 'allowance402-ledger.csv');
 refresh();
 setInterval(refresh, 8000);

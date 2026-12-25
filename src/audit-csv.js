@@ -18,6 +18,15 @@ export const AUDIT_CSV_COLUMNS = [
   'hash',
   'explorerUrl',
   'reasons',
+  // Appended columns (ledger era): who acted, which order/asset/task.
+  'actor',
+  'orderId',
+  'approvalId',
+  'amountMinor',
+  'asset',
+  'feeMinor',
+  'taskId',
+  'merchantId',
 ];
 
 function escapeField(value) {

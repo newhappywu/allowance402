@@ -5,18 +5,18 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApp } from '../src/server.js';
 import { MockChain } from '../src/chain.js';
-import { JsonStore } from '../src/store.js';
+import { Ledger } from '../src/ledger.js';
 import { auditToCsv, AUDIT_CSV_COLUMNS } from '../src/audit-csv.js';
 
 async function startApp(options = {}) {
   const chain = options.chain ?? (await new MockChain().init());
-  const { server, state } = createApp({ chain, dataFile: options.dataFile ?? null });
+  const { server, state } = createApp({ chain, dataFile: options.dataFile ?? null, auth: { adminToken: 'test-admin', agentTokens: { default: 'test-agent' } } });
   await new Promise((resolve) => server.listen(0, resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
   const call = async (method, path, body, headers = {}) => {
     const res = await fetch(`${base}${path}`, {
       method,
-      headers: { 'Content-Type': 'application/json', ...headers },
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer test-admin', ...headers },
       body: body ? JSON.stringify(body) : undefined,
     });
     return { status: res.status, headers: res.headers, json: await res.json().catch(() => ({})) };
@@ -144,7 +144,7 @@ test('persistence: policy, spent, approvals, audit and replay set survive restar
   } finally {
     first.close();
   }
-  assert.ok(existsSync(dataFile));
+  assert.ok(existsSync(dataFile.replace(/\.json$/, '.db'))); // SQLite ledger
 
   // Fresh process, fresh chain: everything must come back from disk.
   const second = await startApp({ dataFile });
@@ -166,18 +166,21 @@ test('persistence: policy, spent, approvals, audit and replay set survive restar
   }
 });
 
-test('store: corrupt state file is quarantined, app still starts', async () => {
+test('ledger: corrupt legacy state triggers read-only mode, payments pause', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'a402-corrupt-'));
   const dataFile = join(dir, 'state.json');
   writeFileSync(dataFile, '{not json');
-  const store = new JsonStore(dataFile);
-  assert.equal(store.load(), null);
-  assert.equal(existsSync(dataFile), false); // moved aside, not deleted
+  const ledger = new Ledger(dataFile);
+  assert.equal(ledger.readOnly, true);
+  assert.equal(existsSync(dataFile), true); // left in place for recovery
+  ledger.close();
 
   const app = await startApp({ dataFile });
   try {
     const state = await app.call('GET', '/api/state');
-    assert.equal(state.json.agents.length, 1);
+    assert.equal(state.json.ledger.readOnly, true);
+    const pay = await app.call('POST', '/api/agent/pay', { amountXlm: 1, category: 'api' });
+    assert.equal(pay.status, 503); // payments paused, not silently reset
   } finally {
     app.close();
   }
@@ -199,7 +202,7 @@ test('audit CSV export: header, escaping, download headers', async () => {
   const app = await startApp();
   try {
     await app.call('POST', '/api/agent/pay', { amountXlm: 1, category: 'api', purpose: 'csv check' });
-    const res = await fetch(`${app.base}/api/audit.csv`);
+    const res = await fetch(`${app.base}/api/audit.csv`, { headers: { Authorization: 'Bearer test-admin' } });
     assert.equal(res.status, 200);
     assert.match(res.headers.get('content-type'), /text\/csv/);
     assert.match(res.headers.get('content-disposition'), /allowance402-audit\.csv/);
@@ -221,6 +224,6 @@ test('state file on disk contains no secrets', async () => {
   } finally {
     app.close();
   }
-  const raw = readFileSync(dataFile, 'utf8');
+  const raw = readFileSync(dataFile.replace(/\.json$/, '.db'), 'utf8');
   assert.doesNotMatch(raw, /SECRET|S[A-Z2-7]{55}/);
 });

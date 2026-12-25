@@ -1,115 +1,185 @@
 // Scripted end-to-end demo against Stellar testnet — one command verifies
-// every headline feature with real testnet transactions:
-//   1. small agent payment   -> auto-approved, real tx
-//   2. large agent payment   -> blocked for owner approval, owner approves, tx
-//   3. paid API              -> HTTP 402 -> pay -> retry with proof -> 200
-//   4. replay same tx hash   -> rejected
-//   5. second agent          -> own policy/cap, pays independently
-//   6. kill switch           -> frozen agent denied, unfreeze restores
-//   7. allowance refill      -> owner tops hot wallet back up to cap, real tx
-//   8. audit CSV export      -> ledger download
-//   9. restart persistence   -> state survives a server restart
+// the headline features with real testnet transactions:
+//   1. auth separation       -> no token 401, agent token on admin route 403
+//   2. small agent payment   -> auto-approved, real tx (idempotency key)
+//   3. idempotent retry      -> same order, no second payment
+//   4. large payment         -> approval queue, owner approves, real tx
+//   5. paid API via independent merchant -> 402 -> pay -> delivery
+//   6. replay tx hash        -> rejected by merchant
+//   7. second agent          -> own wallet/policy/token, pays independently
+//   8. kill switch           -> frozen agent denied, unfreeze restores
+//   9. allowance refill      -> owner tops wallet back up to cap, real tx
+//  10. stablecoin payment    -> testnet USD (bound issuer) to merchant
+//  11. SDK purchase          -> TypeScript SDK with agent token only
+//  12. cost report + CSVs    -> by agent/task/merchant, ledger export
+//  13. restart persistence   -> SQLite ledger survives, totals reconcile
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setupTestnet } from './setup-testnet.js';
 import { createApp } from '../src/server.js';
+import { createMerchant } from '../src/merchant.js';
+import { XLM_ASSET, usdAsset } from '../src/assets.js';
+import { agentTokensFromEnv } from '../src/auth.js';
+import { Allowance402Client } from '../sdk/src/index.ts';
 
-const { chain } = await setupTestnet();
-const dataFile = join(mkdtempSync(join(tmpdir(), 'a402-demo-')), 'state.json');
+const { chain, env } = await setupTestnet();
+const dir = mkdtempSync(join(tmpdir(), 'a402-demo-'));
+const dataFile = join(dir, 'ledger.db');
+const envPath = join(dir, '.env');
+const adminToken = env.ADMIN_TOKEN;
+const agentToken = env.AGENT_TOKEN;
+
+// Independent merchant process (separate HTTP server, own challenge store).
+const merchant = createMerchant({
+  chain,
+  recipient: chain.accounts.merchant,
+  priceMinor: 5_000_000,
+  asset: XLM_ASSET,
+});
+await new Promise((resolve) => merchant.server.listen(0, '127.0.0.1', resolve));
+const merchantUrl = `http://127.0.0.1:${merchant.server.address().port}`;
 
 async function boot() {
-  const { server } = createApp({ chain, dataFile });
-  await new Promise((resolve) => server.listen(0, resolve));
-  return { server, base: `http://127.0.0.1:${server.address().port}` };
+  const app = createApp({
+    chain,
+    dataFile,
+    envPath,
+    merchantUrl,
+    auth: { adminToken, agentTokens: agentTokensFromEnv(env) },
+  });
+  await app.ready;
+  await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
+  return { ...app, base: `http://127.0.0.1:${app.server.address().port}` };
 }
 
 let { server, base } = await boot();
-console.log(`\nDemo server: ${base} (chain mode: ${chain.mode}, state: ${dataFile})\n`);
+console.log(`\nDemo server: ${base} (chain: ${chain.mode}, merchant: ${merchantUrl})`);
+console.log(`Ledger: ${dataFile}\n`);
 
-async function call(method, path, body, headers = {}) {
+async function call(method, path, body, token = adminToken, headers = {}) {
   const res = await fetch(`${base}${path}`, {
     method,
-    headers: { 'Content-Type': 'application/json', ...headers },
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...headers,
+    },
     body: body ? JSON.stringify(body) : undefined,
   });
-  const json = await res.json().catch(() => ({}));
-  return { status: res.status, json };
+  return { status: res.status, json: await res.json().catch(() => ({})) };
 }
+const step = (n, text) => console.log(`\n${n}) ${text}`);
+const show = (r) => console.log(`   -> HTTP ${r.status}`, JSON.stringify(r.json));
 
 try {
-  console.log('1) Agent pays 1 XLM for an API call (under 5 XLM threshold)…');
+  step(1, 'Auth separation: no token, then agent token on an admin route…');
+  show(await call('GET', '/api/state', null, null));
+  show(await call('POST', '/api/agents/default/freeze', { frozen: true }, agentToken));
+
+  step(2, 'Agent pays 1 XLM (auto-approved, idempotency key demo-pay-1)…');
   let r = await call('POST', '/api/agent/pay', {
-    amountXlm: 1,
-    category: 'api',
-    purpose: 'demo: small auto-approved payment',
-  });
-  console.log(`   -> HTTP ${r.status}`, JSON.stringify(r.json));
+    amountXlm: 1, category: 'api', purpose: 'demo: small auto-approved payment',
+    taskId: 'demo-task', idempotencyKey: 'demo-pay-1',
+  }, agentToken);
+  show(r);
 
-  console.log('\n2) Agent tries to pay 10 XLM (above threshold)…');
+  step(3, 'Retry the same idempotency key — same order, no second payment…');
   r = await call('POST', '/api/agent/pay', {
-    amountXlm: 10,
-    category: 'compute',
-    purpose: 'demo: large payment needing owner approval',
-  });
-  console.log(`   -> HTTP ${r.status}`, JSON.stringify(r.json));
-  const approvalId = r.json.approvalId;
+    amountXlm: 1, category: 'api', purpose: 'demo: small auto-approved payment',
+    taskId: 'demo-task', idempotencyKey: 'demo-pay-1',
+  }, agentToken);
+  show(r);
 
-  console.log('\n3) Owner approves the queued payment…');
-  r = await call('POST', `/api/approvals/${approvalId}/approve`);
-  console.log(`   -> HTTP ${r.status}`, JSON.stringify(r.json));
+  step(4, 'Agent tries 10 XLM (above threshold) -> queue; owner approves…');
+  r = await call('POST', '/api/agent/pay', {
+    amountXlm: 10, category: 'compute', purpose: 'demo: large payment',
+    taskId: 'demo-task', idempotencyKey: 'demo-pay-big',
+  }, agentToken);
+  show(r);
+  r = await call('POST', `/api/approvals/${r.json.approvalId}/approve`, {});
+  show(r);
 
-  console.log('\n4) Agent buys the paid API (402 -> pay -> retry)…');
-  r = await call('POST', '/api/agent/buy-api');
-  console.log(`   -> HTTP ${r.status}`, JSON.stringify(r.json, null, 2));
-  const paidHash = r.json?.payment?.hash;
+  step(5, 'Agent buys paid API from the independent merchant (402 -> pay -> deliver)…');
+  r = await call('POST', '/api/agent/buy-api', { idempotencyKey: 'demo-buy-1', taskId: 'demo-task' }, agentToken);
+  show(r);
+  const paidHash = r.json?.hash;
 
   if (paidHash) {
-    console.log('\n5) Replaying the same tx hash against the paid API…');
-    r = await call('GET', '/api/paid/insight', null, { 'X-Payment-Tx': paidHash });
-    console.log(`   -> HTTP ${r.status}`, JSON.stringify(r.json));
+    step(6, 'Replay the same tx hash at the merchant…');
+    const replay = await fetch(`${merchantUrl}/insight`, {
+      headers: { 'X-Payment-Tx': paidHash },
+    });
+    console.log(`   -> HTTP ${replay.status}`, JSON.stringify(await replay.json()));
   }
 
-  console.log('\n6) Create a second agent with its own policy + cap, it pays 1 XLM…');
+  step(7, 'Create second agent (own wallet + token), it pays 1 XLM…');
   r = await call('POST', '/api/agents', {
-    name: 'Research bot',
-    hotWalletCapXlm: 40,
-    policy: { dailyLimitXlm: 10, perTxLimitXlm: 8, approvalThresholdXlm: 2 },
+    name: 'Research bot', hotWalletCapXlm: 40,
+    policy: { dailyLimitXlm: 10, perTxLimitXlm: 8, approvalThresholdXlm: 2, monthlyLimitXlm: 100 },
   });
-  const botId = r.json.agent.id;
-  console.log(`   -> HTTP ${r.status}`, JSON.stringify(r.json.agent));
+  const bot = r.json.agent;
+  const botToken = r.json.agentToken;
+  console.log(`   -> HTTP ${r.status} agent=${bot.id} wallet=${bot.publicKey} mode=${r.json.walletMode}`);
   r = await call('POST', '/api/agent/pay', {
-    agentId: botId, amountXlm: 1, category: 'data', purpose: 'demo: research bot payment',
+    amountXlm: 1, category: 'data', purpose: 'demo: research bot payment',
+    idempotencyKey: 'demo-bot-1',
+  }, botToken);
+  show(r);
+
+  step(8, 'Kill switch: freeze Research bot, payment denied; unfreeze…');
+  await call('POST', `/api/agents/${bot.id}/freeze`, { frozen: true });
+  show(await call('POST', '/api/agent/pay', {
+    amountXlm: 1, category: 'data', idempotencyKey: 'demo-bot-frozen',
+  }, botToken));
+  await call('POST', `/api/agents/${bot.id}/unfreeze`, {});
+  console.log('   -> unfrozen');
+
+  step(9, 'Owner refills default agent wallet back up to the 100 XLM cap…');
+  show(await call('POST', '/api/agents/default/refill', {}));
+
+  if (chain.usdIssuer) {
+    step(10, 'Stablecoin: agent pays 2 testnet USD (issuer-bound) to merchant…');
+    // Register the USD merchant binding first (trusted directory).
+    await call('POST', '/api/merchants', {
+      name: 'Demo merchant (USD)', address: chain.accounts.merchant,
+      category: 'api', service: 'usd-insight', asset: usdAsset(chain.usdIssuer),
+    });
+    r = await call('POST', '/api/agent/pay', {
+      amount: '2', asset: usdAsset(chain.usdIssuer), category: 'api',
+      purpose: 'demo: stablecoin payment', taskId: 'demo-task',
+      idempotencyKey: 'demo-usd-1',
+    }, agentToken);
+    show(r);
+  }
+
+  step(11, 'TypeScript SDK purchase with agent token only…');
+  const sdk = new Allowance402Client({ baseUrl: base, agentToken });
+  const budget = await sdk.getBudget();
+  console.log('   budget:', JSON.stringify(budget));
+  const sdkResult = await sdk.buyApi({ idempotencyKey: 'demo-sdk-1', taskId: 'demo-task' });
+  console.log('   buyApi:', JSON.stringify(sdkResult));
+
+  step(12, 'Cost report by agent + ledger CSV…');
+  r = await call('GET', '/api/reports/costs?groupBy=agent');
+  console.log(`   -> HTTP ${r.status}`, JSON.stringify(r.json.groups));
+  const csvRes = await fetch(`${base}/api/ledger.csv`, {
+    headers: { Authorization: `Bearer ${adminToken}` },
   });
-  console.log(`   -> HTTP ${r.status}`, JSON.stringify(r.json));
-
-  console.log('\n7) Kill switch: freeze Research bot, payment must be denied…');
-  await call('POST', `/api/agents/${botId}/freeze`, { frozen: true });
-  r = await call('POST', '/api/agent/pay', {
-    agentId: botId, amountXlm: 1, category: 'data', purpose: 'demo: should be denied while frozen',
-  });
-  console.log(`   -> HTTP ${r.status}`, JSON.stringify(r.json));
-  await call('POST', `/api/agents/${botId}/unfreeze`);
-  console.log('   -> unfrozen again');
-
-  console.log('\n8) Owner refills the hot wallet back up to the 100 XLM cap…');
-  r = await call('POST', '/api/agents/default/refill', {});
-  console.log(`   -> HTTP ${r.status}`, JSON.stringify(r.json));
-
-  console.log('\n9) Audit log CSV export…');
-  const csvRes = await fetch(`${base}/api/audit.csv`);
   const csv = await csvRes.text();
-  console.log(`   -> HTTP ${csvRes.status}, ${csv.trim().split('\r\n').length} lines (header + events)`);
+  console.log(`   -> ledger CSV HTTP ${csvRes.status}, ${csv.trim().split('\r\n').length} lines`);
 
-  console.log('\n10) Restart the server — state must survive…');
+  step(13, 'Restart server — SQLite ledger must survive and reconcile…');
   server.close();
   ({ server, base } = await boot());
   const state = await call('GET', '/api/state');
   console.log(
     `   -> agents=${state.json.agents.length}, spentToday=${state.json.spentTodayXlm} XLM, ` +
-      `audit events=${state.json.audit.length}, balances=${JSON.stringify(state.json.balances)}`,
+    `orders=${state.json.orders.length}, audit=${state.json.audit.length}, ` +
+    `balances=${JSON.stringify(state.json.balances)}`,
   );
   console.log('\nDemo complete.');
 } finally {
   server.close();
+  merchant.server.close();
 }

@@ -16,6 +16,15 @@
 </header>
 
 <main>
+  <section class="panel" id="authPanel">
+    <h2>Owner sign-in</h2>
+    <div class="row">
+      <input id="adminToken" type="password" placeholder="ADMIN_TOKEN from local .env" style="flex:1" />
+      <button id="saveToken" class="primary">Sign in</button>
+    </div>
+    <p class="hint" id="authMsg">Admin token stays in this tab (sessionStorage). Agent tokens cannot use this dashboard.</p>
+  </section>
+
   <section class="panel">
     <h2>Agents</h2>
     <div class="grid agent-grid">
@@ -30,7 +39,8 @@
       <button id="addAgent">Add agent</button>
       <button id="freezeAgent" class="bad">Freeze agent (kill switch)</button>
       <button id="refillAgent">Refill allowance to cap</button>
-      <a class="button-link" href="/api/audit.csv" download>Export audit CSV</a>
+      <button id="exportCsv">Export audit CSV</button>
+      <button id="exportLedger">Export ledger CSV</button>
     </div>
     <p class="hint" id="agentMsg">Each agent has its own policy, daily counter, cap and kill switch.</p>
   </section>
@@ -60,6 +70,8 @@
     <div class="panel">
       <h2>Owner policy</h2>
       <label>Daily limit (XLM) <input id="dailyLimit" type="number" min="0" step="1" /></label>
+      <label>Monthly limit (XLM) <input id="monthlyLimit" type="number" min="0" step="10" /></label>
+      <label>Per-task limit (XLM, blank = none) <input id="taskLimit" type="number" min="0" step="1" /></label>
       <label>Per-transaction hard limit (XLM) <input id="perTxLimit" type="number" min="0" step="1" /></label>
       <label>Auto-approve up to (XLM) <input id="approvalThreshold" type="number" min="0" step="0.5" /></label>
       <label>Allowed categories (comma separated)
@@ -88,6 +100,12 @@
   <section class="panel">
     <h2>Approval queue</h2>
     <div id="approvals"><p class="hint">Nothing waiting.</p></div>
+  </section>
+
+  <section class="panel">
+    <h2>Trusted merchants &amp; cost report</h2>
+    <div id="merchants"><p class="hint">Sign in to load the merchant directory.</p></div>
+    <div id="report"></div>
   </section>
 
   <section class="panel">
