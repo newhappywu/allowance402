@@ -1,0 +1,53 @@
+{
+  "note": "Desensitized single source of truth for the first evidence table in docs/judge.md. Stellar testnet only; no keys, tokens or account secrets. The demo video is an edit of multiple recorded runs (2026-12-25): rows from different runs must not be combined, and balances from different runs must not be added together. Amounts are integer minor units (stroops; 10000000 minor = 1 XLM). capMinor is the per-purchase cap, except for the human-approval row where it is the 0.1 XLM auto-approval threshold of that run (no per-purchase contract cap applied). Validated against judge.md by scripts/check-evidence.js (CI + test/evidence.test.js).",
+  "rows": [
+    {
+      "capMinor": 6000000,
+      "decision": "approved-delivered",
+      "event": "buy-at-0.5-within-0.6-cap",
+      "feeStroops": 100,
+      "logLink": "ai-task-demo.md#terminal-session",
+      "orderId": "ord-my2nrwyx-88e016fb",
+      "priceMinor": 5000000,
+      "runLabel": "ai-task run (5 XLM/day)",
+      "timecode": "0:17-0:32",
+      "txHash": "55f18f3290fd576095d9b2dc4db4a5d1677f392a28e1fbad13fa85cfbdf6aa87"
+    },
+    {
+      "capMinor": 6000000,
+      "decision": "denied",
+      "event": "price-rise-to-0.7-over-0.6-cap-denied",
+      "feeStroops": null,
+      "logLink": "ai-task-demo.md#terminal-session",
+      "orderId": "ord-my2nrww2-23d8ebdc",
+      "priceMinor": 7000000,
+      "runLabel": "ai-task run (5 XLM/day)",
+      "timecode": "0:32-0:50",
+      "txHash": null
+    },
+    {
+      "capMinor": 1000000,
+      "decision": "needs-approval-then-approved-delivered",
+      "event": "human-approval-after-0.1-threshold",
+      "feeStroops": 100,
+      "logLink": "#clean-checkout-reproduction-guide-07--recorded-2026-12-25",
+      "orderId": "ord-my2nua0c-59491fa1",
+      "priceMinor": 5000000,
+      "runLabel": "separate clean-checkout demo:mcp run",
+      "timecode": "0:50-1:10",
+      "txHash": "48ac7aeb625d6eaf0f01b9b7a17ef1f9a2a5116ed2e8048512d95c8b7519e307"
+    },
+    {
+      "capMinor": 6000000,
+      "decision": "delivered-after-retry",
+      "event": "paid-delivery-interrupted-retry-recovery",
+      "feeStroops": null,
+      "logLink": "ai-task-demo.md#evidence",
+      "orderId": "ord-my2ns012-f5a03e23",
+      "priceMinor": 5000000,
+      "runLabel": "ai-task run (5 XLM/day)",
+      "timecode": "not in demo.mp4",
+      "txHash": "d6125d0633655f5c5827e894d373d072ff23e1c4121fd30fcb5c8ff0680a8584"
+    }
+  ]
+}

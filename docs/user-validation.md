@@ -46,7 +46,59 @@ would integrate the MCP tools / SDK themselves.
   record before/after timings. Failures and drop-offs are reported, not
   filtered out.
 
-## Recording template (one row per participant)
+## Recruitment invite (draft — not yet sent to anyone)
+
+English:
+
+> Hi — I'm looking for 2–3 developers who are wiring an AI/research
+> agent to pay-per-call APIs to try Allowance402, an open-source
+> spending-limit + approval wallet for AI agents on Stellar **testnet**
+> (no real funds, ~30 minutes). You'd clone the repo, give your agent a
+> 0.6 XLM per-purchase cap, buy a dataset, see a price-rise purchase get
+> denied, and recover a paid order after a simulated disconnect. I'm
+> observing where it gets confusing — failures are as useful as
+> successes. Results are recorded anonymously (P1/P2/P3); nothing with
+> your name is published without your explicit permission. Interested?
+
+中文：
+
+> 你好，我在找 2–3 位正在把 AI/研究型 agent 接到按次付费 API 的开发者，
+> 试用开源项目 Allowance402（Stellar **测试网**上的 AI agent 支出上限 +
+> 人工审批钱包，无真实资金，约 30 分钟）。你需要克隆仓库，给 agent 设
+> 0.6 XLM 的单次购买上限，买一份数据，经历一次涨价被拒绝，再在模拟断线
+> 后找回已付款的订单。我主要观察哪里让人困惑——失败和成功同样有价值。
+> 结果匿名记录（P1/P2/P3），未经你明确许可不会公开任何带你姓名的内容。
+> 有兴趣吗？
+
+## Participant task sheet (hand to each participant as-is)
+
+Setup given: this repository and [judge.md](judge.md) only. Use your own
+Stellar **testnet** accounts (`npm run setup:testnet`); never paste
+secret keys or tokens into chat, issues or screenshots.
+
+1. **Buy under a cap.** Configure a daily budget and buy the merchant
+   dataset through the MCP `buy_api` tool with a per-purchase cap of
+   **0.6 XLM** (`maxAmountMinor`). Done when: the data is delivered and
+   you can open the transaction hash on Horizon. Note the time you
+   started (clone) — time to first success is recorded.
+2. **Explain a rejection.** Trigger the price-rise case (quote rises to
+   **0.7 XLM**, above your 0.6 cap). In your own words: why was no
+   payment made, what happened to your budget/reservation, and what
+   would you change to proceed? (Owner approval raising the cap is not
+   an option — check whether the product makes that clear.)
+3. **Recover after a disconnect.** After a paid-but-undelivered order
+   (simulated delivery outage), retrieve the data via `retry_delivery`
+   / `get_order_result`. Done when: data delivered and you can confirm
+   there is still exactly one payment / one transaction hash.
+
+Think aloud while you work. The author observes and only helps if you
+are fully stuck; every intervention is logged. Afterwards, five short
+questions: where did you get stuck, what did you expect to happen, how
+do you cap agent spend today (your current alternative), would you
+integrate this again / keep using it (yes / no / conditional — why),
+and may we quote you anonymously?
+
+## Recording template (one row per participant, anonymous)
 
 | Field | P1 | P2 | P3 |
 |---|---|---|---|
@@ -59,7 +111,7 @@ would integrate the MCP tools / SDK themselves.
 | Blockers / where they got stuck | | | |
 | Author assistance needed? (what, how many times) | | | |
 | Current alternative (how they cap agent spend today) | | | |
-| Would continue integrating? (yes / no / conditional) | | | |
+| Would integrate again / continue using? 是否愿再接入 (yes / no / conditional + why) | | | |
 | Quote (only with explicit permission to publish) | | | |
 
 ## Results
