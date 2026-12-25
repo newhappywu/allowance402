@@ -62,6 +62,14 @@ button.bad { color: var(--bad); }
 .pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); }
 .pill.payment { color: var(--good); } .pill.denied { color: var(--bad); }
 .pill.approval_requested, .pill.approval_blocked { color: var(--warn); }
+.pill.agent_frozen { color: var(--bad); } .pill.agent_unfrozen, .pill.refill { color: var(--good); }
+.agent-grid { grid-template-columns: repeat(3, 1fr); margin-bottom: 4px; }
+.button-link {
+  padding: 10px 16px; border-radius: 9px; border: 1px solid var(--border);
+  background: var(--panel2); font-size: 14px; text-decoration: none; color: var(--text);
+}
+.button-link:hover { border-color: var(--accent); }
+@media (max-width: 820px) { .agent-grid { grid-template-columns: 1fr; } }
 a { color: var(--accent); }
 footer { max-width: 1100px; margin: 0 auto; padding: 0 32px 36px; color: var(--muted); font-size: 13px; }
 @media (max-width: 820px) { .cards, .grid { grid-template-columns: 1fr; } }

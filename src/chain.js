@@ -5,7 +5,8 @@
 // Interface:
 //   mode: 'testnet' | 'mock'
 //   accounts: { owner, agent, merchant }  (public keys)
-//   pay({ amountXlm, destination, memo }) -> { hash, explorerUrl }
+//   pay({ amountXlm, destination, memo }) -> { hash, explorerUrl }  (from agent)
+//   refill({ amountXlm, destination, memo }) -> { hash, explorerUrl } (owner -> agent)
 //   verifyPayment({ hash, amountXlm, destination, memo })
 //       -> { ok, reasons[], payment? }
 //   balance(publicKey) -> number | null   (XLM)
@@ -40,11 +41,10 @@ export class StellarTestnetChain {
     return this;
   }
 
-  /** Pay XLM from the agent hot wallet. Memo must fit Stellar's 28-byte limit. */
-  async pay({ amountXlm, destination, memo = '' }) {
+  async _payFrom(secret, { amountXlm, destination, memo = '' }) {
     const sdk = this._sdk;
-    const agent = sdk.Keypair.fromSecret(this.agentSecret);
-    const account = await this._server.loadAccount(agent.publicKey());
+    const source = sdk.Keypair.fromSecret(secret);
+    const account = await this._server.loadAccount(source.publicKey());
     const tx = new sdk.TransactionBuilder(account, {
       fee: sdk.BASE_FEE,
       networkPassphrase: sdk.Networks.TESTNET,
@@ -59,9 +59,19 @@ export class StellarTestnetChain {
       .addMemo(sdk.Memo.text(String(memo).slice(0, 28)))
       .setTimeout(60)
       .build();
-    tx.sign(agent);
+    tx.sign(source);
     const result = await this._server.submitTransaction(tx);
     return { hash: result.hash, explorerUrl: explorerTxUrl(result.hash) };
+  }
+
+  /** Pay XLM from the agent hot wallet. Memo must fit Stellar's 28-byte limit. */
+  async pay(args) {
+    return this._payFrom(this.agentSecret, args);
+  }
+
+  /** Top up the agent hot wallet from the owner account (allowance refill). */
+  async refill(args) {
+    return this._payFrom(this.ownerSecret, args);
   }
 
   /**
@@ -125,14 +135,18 @@ export class MockChain {
       merchant: 'GMERCHANT-MOCK-ACCOUNT',
     };
     this.payments = new Map(); // hash -> { amountXlm, destination, memo, from }
-    this.balances = new Map([[this.accounts.agent, 100]]);
+    this.balances = new Map([
+      [this.accounts.owner, 10_000],
+      [this.accounts.agent, 100],
+      [this.accounts.merchant, 0],
+    ]);
   }
 
   async init() {
     return this;
   }
 
-  async pay({ amountXlm, destination, memo = '' }) {
+  async _transfer(from, { amountXlm, destination, memo = '' }) {
     const hash =
       'mock-' +
       createHash('sha256')
@@ -143,11 +157,21 @@ export class MockChain {
       amountXlm: Number(amountXlm),
       destination,
       memo: String(memo).slice(0, 28),
-      from: this.accounts.agent,
+      from,
     });
-    const bal = this.balances.get(this.accounts.agent) ?? 0;
-    this.balances.set(this.accounts.agent, fromStroops(toStroops(bal) - toStroops(amountXlm)));
+    const debit = this.balances.get(from) ?? 0;
+    this.balances.set(from, fromStroops(toStroops(debit) - toStroops(amountXlm)));
+    const credit = this.balances.get(destination) ?? 0;
+    this.balances.set(destination, fromStroops(toStroops(credit) + toStroops(amountXlm)));
     return { hash, explorerUrl: null };
+  }
+
+  async pay(args) {
+    return this._transfer(this.accounts.agent, args);
+  }
+
+  async refill(args) {
+    return this._transfer(this.accounts.owner, args);
   }
 
   async verifyPayment({ hash, amountXlm, destination, memo }) {

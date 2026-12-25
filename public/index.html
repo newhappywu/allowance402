@@ -16,12 +16,31 @@
 </header>
 
 <main>
+  <section class="panel">
+    <h2>Agents</h2>
+    <div class="grid agent-grid">
+      <label>Active agent
+        <select id="agentSelect"></select></label>
+      <label>New agent name
+        <input id="newAgentName" type="text" placeholder="e.g. Research bot" /></label>
+      <label>Hot-wallet cap (XLM)
+        <input id="newAgentCap" type="number" min="1" step="1" value="100" /></label>
+    </div>
+    <div class="row">
+      <button id="addAgent">Add agent</button>
+      <button id="freezeAgent" class="bad">Freeze agent (kill switch)</button>
+      <button id="refillAgent">Refill allowance to cap</button>
+      <a class="button-link" href="/api/audit.csv" download>Export audit CSV</a>
+    </div>
+    <p class="hint" id="agentMsg">Each agent has its own policy, daily counter, cap and kill switch.</p>
+  </section>
+
   <section class="cards">
     <div class="card">
       <h2>Agent hot wallet</h2>
       <div class="big" id="agentBalance">—</div>
       <div class="mono small" id="agentKey">—</div>
-      <p class="hint">Capped allowance. The agent can only spend from here.</p>
+      <p class="hint" id="agentHint">Capped allowance. The agent can only spend from here.</p>
     </div>
     <div class="card">
       <h2>Spent today</h2>

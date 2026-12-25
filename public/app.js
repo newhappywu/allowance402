@@ -4,6 +4,11 @@ const short = (key) => (key && key.length > 16 ? `${key.slice(0, 8)}…${key.sli
 const esc = (s) =>
   String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
+let selectedAgentId = null;
+let currentAgents = [];
+const activeAgent = () =>
+  currentAgents.find((a) => a.id === selectedAgentId) ?? currentAgents[0];
+
 async function api(method, path, body) {
   const res = await fetch(path, {
     method,
@@ -19,24 +24,44 @@ function showResult(label, status, json) {
 
 async function refresh() {
   const { json: s } = await api('GET', '/api/state');
+  currentAgents = s.agents ?? [];
+  if (!currentAgents.some((a) => a.id === selectedAgentId)) {
+    selectedAgentId = currentAgents[0]?.id ?? null;
+  }
+  const agent = activeAgent();
+  if (!agent) return;
+
   $('modeBadge').textContent =
     s.mode === 'testnet' ? '● Stellar testnet — live' : '○ Mock chain — run npm run setup:testnet';
+  $('agentSelect').innerHTML = currentAgents
+    .map(
+      (a) =>
+        `<option value="${esc(a.id)}" ${a.id === agent.id ? 'selected' : ''}>` +
+        `${esc(a.name)}${a.frozen ? ' ❄ frozen' : ''} · spent ${a.spentTodayXlm}/${a.policy.dailyLimitXlm} XLM</option>`,
+    )
+    .join('');
+  $('freezeAgent').textContent = agent.frozen
+    ? `Unfreeze ${agent.name}`
+    : `Freeze ${agent.name} (kill switch)`;
   $('agentBalance').textContent = fmt(s.balances.agent);
   $('ownerBalance').textContent = fmt(s.balances.owner);
   $('agentKey').textContent = s.accounts.agent;
   $('ownerKey').textContent = s.accounts.owner;
-  $('spentToday').textContent = fmt(s.spentTodayXlm);
-  const pct = Math.min(100, (s.spentTodayXlm / s.policy.dailyLimitXlm) * 100 || 0);
+  $('agentHint').textContent =
+    `${agent.name}: cap ${agent.hotWalletCapXlm} XLM` +
+    (agent.frozen ? ' · ❄ FROZEN — all payments denied' : ' · capped allowance, spends only from here');
+  $('spentToday').textContent = fmt(agent.spentTodayXlm);
+  const pct = Math.min(100, (agent.spentTodayXlm / agent.policy.dailyLimitXlm) * 100 || 0);
   $('spentBar').style.width = `${pct}%`;
   $('dailyHint').textContent =
-    `Daily limit ${s.policy.dailyLimitXlm} XLM · auto-approve up to ${s.policy.approvalThresholdXlm} XLM · ` +
-    `per-tx hard cap ${s.policy.perTxLimitXlm} XLM`;
+    `${agent.name} daily limit ${agent.policy.dailyLimitXlm} XLM · auto-approve up to ` +
+    `${agent.policy.approvalThresholdXlm} XLM · per-tx hard cap ${agent.policy.perTxLimitXlm} XLM`;
 
   if (document.activeElement?.tagName !== 'INPUT') {
-    $('dailyLimit').value = s.policy.dailyLimitXlm;
-    $('perTxLimit').value = s.policy.perTxLimitXlm;
-    $('approvalThreshold').value = s.policy.approvalThresholdXlm;
-    $('allowedCategories').value = s.policy.allowedCategories.join(', ');
+    $('dailyLimit').value = agent.policy.dailyLimitXlm;
+    $('perTxLimit').value = agent.policy.perTxLimitXlm;
+    $('approvalThreshold').value = agent.policy.approvalThresholdXlm;
+    $('allowedCategories').value = agent.policy.allowedCategories.join(', ');
   }
 
   const pending = s.approvals.filter((a) => a.status === 'pending');
@@ -66,9 +91,10 @@ async function refresh() {
             : '';
           const amount = e.amountXlm !== undefined ? `<strong>${e.amountXlm} XLM</strong> · ` : '';
           const detail = esc(e.purpose ?? e.reasons?.join('; ') ?? e.via ?? '');
+          const who = e.agentName ? `${esc(e.agentName)} · ` : '';
           return `<div class="item"><div>
               <span class="pill ${esc(e.kind)}">${esc(e.kind.replaceAll('_', ' '))}</span>
-              ${amount}${detail}<br>
+              ${who}${amount}${detail}<br>
               <span class="hint">${new Date(e.at).toLocaleTimeString()} ${e.via ? '· ' + esc(e.via) : ''}</span>
             </div><div>${hash}</div></div>`;
         })
@@ -82,8 +108,43 @@ window.decide = async (id, action) => {
   refresh();
 };
 
+$('agentSelect').onchange = () => {
+  selectedAgentId = $('agentSelect').value;
+  refresh();
+};
+
+$('addAgent').onclick = async () => {
+  const r = await api('POST', '/api/agents', {
+    name: $('newAgentName').value,
+    hotWalletCapXlm: Number($('newAgentCap').value),
+  });
+  $('agentMsg').textContent =
+    r.status === 201 ? `Agent "${r.json.agent.name}" created with its own policy and cap.` : `Error: ${r.json.error}`;
+  if (r.status === 201) {
+    selectedAgentId = r.json.agent.id;
+    $('newAgentName').value = '';
+  }
+  refresh();
+};
+
+$('freezeAgent').onclick = async () => {
+  const agent = activeAgent();
+  const r = await api('POST', `/api/agents/${agent.id}/freeze`, { frozen: !agent.frozen });
+  showResult(r.json.frozen ? 'Kill switch ON' : 'Kill switch released', r.status, r.json);
+  refresh();
+};
+
+$('refillAgent').onclick = async () => {
+  const agent = activeAgent();
+  showResult('Refilling allowance', '…', { note: `owner -> hot wallet, up to ${agent.hotWalletCapXlm} XLM cap` });
+  const r = await api('POST', `/api/agents/${agent.id}/refill`, {});
+  showResult('Refill allowance', r.status, r.json);
+  refresh();
+};
+
 $('savePolicy').onclick = async () => {
   const r = await api('POST', '/api/policy', {
+    agentId: selectedAgentId,
     dailyLimitXlm: Number($('dailyLimit').value),
     perTxLimitXlm: Number($('perTxLimit').value),
     approvalThresholdXlm: Number($('approvalThreshold').value),
@@ -96,6 +157,7 @@ $('savePolicy').onclick = async () => {
 
 $('agentPay').onclick = async () => {
   const r = await api('POST', '/api/agent/pay', {
+    agentId: selectedAgentId,
     amountXlm: Number($('payAmount').value),
     category: $('payCategory').value,
     purpose: $('payPurpose').value,
@@ -106,7 +168,7 @@ $('agentPay').onclick = async () => {
 
 $('buyApi').onclick = async () => {
   showResult('Agent buying paid API', '…', { note: '402 challenge -> policy check -> testnet payment -> retry' });
-  const r = await api('POST', '/api/agent/buy-api');
+  const r = await api('POST', '/api/agent/buy-api', { agentId: selectedAgentId });
   showResult('Agent buying paid API', r.status, r.json);
   refresh();
 };
