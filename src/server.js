@@ -144,10 +144,12 @@ export function createApp({
   }
   const agentTag = (agent) => ({ agentId: agent.id, agentName: agent.name });
 
-  function totalsFor(agentId, asset, taskId = null) {
-    const day = ledger.totals(agentId, asset, { day: today() });
-    const month = ledger.totals(agentId, asset, { month: thisMonth() });
-    const task = taskId ? ledger.totals(agentId, asset, { taskId }) : { settledMinor: 0, reservedMinor: 0 };
+  // Budget periods are UTC calendar day/month (settled_at / created_at
+  // ISO dates); task budgets span the task lifetime.
+  function totalsFor(agentId, asset, taskId = null, excludeOrderId = null) {
+    const day = ledger.totals(agentId, asset, { day: today(), excludeOrderId });
+    const month = ledger.totals(agentId, asset, { month: thisMonth(), excludeOrderId });
+    const task = taskId ? ledger.totals(agentId, asset, { taskId, excludeOrderId }) : { settledMinor: 0, reservedMinor: 0 };
     return {
       spentTodayXlm: fromStroops(day.settledMinor),
       reservedTodayXlm: fromStroops(day.reservedMinor),
@@ -652,20 +654,17 @@ export function createApp({
       });
       return { status: 410, body: { status: 'expired', ...orderResult(ledger.getOrder(order.id)) } };
     }
-    // Hard caps re-checked excluding this order's own reservation.
-    const totals = totalsFor(agent.id, order.asset, order.taskId);
-    const own = fromStroops(order.amountMinor);
-    const hard = evaluateOwnerApproval(
-      agent.policy,
-      { amountMinor: order.amountMinor, taskId: order.taskId },
-      {
-        ...totals,
-        reservedTodayXlm: Math.max(0, totals.reservedTodayXlm - own),
-        reservedMonthXlm: Math.max(0, totals.reservedMonthXlm - own),
-        reservedTaskXlm: Math.max(0, totals.reservedTaskXlm - own),
-        now: nowDate(),
-      },
-    );
+    // Hard caps re-checked in one transaction, excluding this order by ID
+    // (not by subtracting its amount, which would eat other orders'
+    // reservations when this order was created in a previous period).
+    const hard = ledger.tx(() => {
+      const totals = totalsFor(agent.id, order.asset, order.taskId, order.id);
+      return evaluateOwnerApproval(
+        agent.policy,
+        { amountMinor: order.amountMinor, taskId: order.taskId },
+        { ...totals, now: nowDate() },
+      );
+    });
     if (!hard.ok) {
       ledger.transitionApproval(id, 'blocked', actor);
       ledger.tx(() => {

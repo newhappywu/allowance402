@@ -1,0 +1,199 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createApp } from '../src/server.js';
+import { MockChain } from '../src/chain.js';
+
+// v0.3.0 checklist regression tests.
+
+async function makeApp({ policy = {}, startClock = '2026-12-24T12:00:00Z' } = {}) {
+  const chain = await new MockChain().init();
+  let clock = new Date(startClock);
+  const { server, ledger } = createApp({
+    chain,
+    now: () => clock,
+    auth: { adminToken: 'test-admin', agentTokens: { default: 'test-agent' } },
+    policy: {
+      dailyLimitXlm: 10, perTxLimitXlm: 10, approvalThresholdXlm: 5,
+      monthlyLimitXlm: 100, ...policy,
+    },
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const call = async (method, path, body, token = 'test-admin') => {
+    const res = await fetch(`${base}${path}`, {
+      method,
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    return { status: res.status, json: await res.json().catch(() => ({})) };
+  };
+  return {
+    chain, ledger, call, base,
+    setClock: (iso) => { clock = new Date(iso); },
+    close: () => server.close(),
+  };
+}
+
+const pay7 = (app) => app.call('POST', '/api/agent/pay', { amountXlm: 7, category: 'api' }, 'test-agent');
+
+// 01: cross-period approval must not consume another order's budget.
+test('01 cross-day: approving yesterday order does not eat today reservation', async () => {
+  const app = await makeApp();
+  try {
+    const yesterday = await pay7(app);
+    assert.equal(yesterday.status, 202);
+    app.setClock('2026-12-25T12:00:00Z');
+    const today = await pay7(app);
+    assert.equal(today.status, 202);
+    const approveOld = await app.call('POST', `/api/approvals/${yesterday.json.approvalId}/approve`);
+    assert.equal(approveOld.status, 403, `expected blocked, got ${JSON.stringify(approveOld.json)}`);
+    assert.ok(!approveOld.json.hash);
+    // Today's reservation intact: approving today's order succeeds.
+    const approveToday = await app.call('POST', `/api/approvals/${today.json.approvalId}/approve`);
+    assert.equal(approveToday.status, 200);
+    assert.ok(approveToday.json.hash);
+  } finally { app.close(); }
+});
+
+test('01 cross-month: old month order blocked by current month settled', async () => {
+  const app = await makeApp({ policy: { monthlyLimitXlm: 10 } });
+  try {
+    const dec = await pay7(app);
+    assert.equal(dec.status, 202);
+    app.setClock('2027-01-15T12:00:00Z');
+    const settled = await app.call('POST', '/api/agent/pay', { amountXlm: 4, category: 'api' }, 'test-agent');
+    assert.equal(settled.status, 200);
+    app.setClock('2027-01-16T12:00:00Z'); // new day, same month: month cap 4+7>10
+    const approveOld = await app.call('POST', `/api/approvals/${dec.json.approvalId}/approve`);
+    assert.equal(approveOld.status, 403);
+    assert.match(JSON.stringify(approveOld.json), /monthly/);
+  } finally { app.close(); }
+});
+
+test('01 cross-year: Dec order blocked by Jan reservation', async () => {
+  const app = await makeApp({ startClock: '2026-12-31T12:00:00Z' });
+  try {
+    const dec = await pay7(app);
+    app.setClock('2027-01-01T12:00:00Z');
+    const jan = await pay7(app);
+    const approveOld = await app.call('POST', `/api/approvals/${dec.json.approvalId}/approve`);
+    assert.equal(approveOld.status, 403);
+    const approveNew = await app.call('POST', `/api/approvals/${jan.json.approvalId}/approve`);
+    assert.equal(approveNew.status, 200);
+  } finally { app.close(); }
+});
+
+test('01 same-day: approval within budget still pays; reject releases only own', async () => {
+  const app = await makeApp();
+  try {
+    const a = await pay7(app);
+    const rejected = await app.call('POST', `/api/approvals/${a.json.approvalId}/reject`);
+    assert.equal(rejected.json.status, 'rejected');
+    const b = await pay7(app);
+    assert.equal(b.status, 202);
+    const ok = await app.call('POST', `/api/approvals/${b.json.approvalId}/approve`);
+    assert.equal(ok.status, 200);
+    assert.ok(ok.json.hash);
+  } finally { app.close(); }
+});
+
+test('01 concurrent approvals across days: exactly one pays', async () => {
+  const app = await makeApp();
+  try {
+    const yesterday = await pay7(app);
+    app.setClock('2026-12-25T12:00:00Z');
+    const today = await pay7(app);
+    const [r1, r2] = await Promise.all([
+      app.call('POST', `/api/approvals/${yesterday.json.approvalId}/approve`),
+      app.call('POST', `/api/approvals/${today.json.approvalId}/approve`),
+    ]);
+    const paid = [r1, r2].filter((r) => r.json.hash);
+    assert.equal(paid.length, 1, JSON.stringify([r1.json, r2.json]));
+  } finally { app.close(); }
+});
+
+// 02: MCP buy_api + retry_delivery through a real MCP client process.
+import { spawn } from 'node:child_process';
+function startMcp(env) {
+  const child = spawn(process.execPath, ['mcp/server.js'], {
+    env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  const waiters = new Map(); let buffer = ''; let nextId = 1;
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', (chunk) => {
+    buffer += chunk; let idx;
+    while ((idx = buffer.indexOf('\n')) >= 0) {
+      const line = buffer.slice(0, idx).trim(); buffer = buffer.slice(idx + 1);
+      if (!line) continue;
+      const msg = JSON.parse(line);
+      if (waiters.has(msg.id)) { waiters.get(msg.id)(msg); waiters.delete(msg.id); }
+    }
+  });
+  return {
+    call(method, params) {
+      const id = nextId++;
+      return new Promise((resolve, reject) => {
+        const t = setTimeout(() => reject(new Error(`MCP timeout ${method}`)), 8000);
+        waiters.set(id, (m) => { clearTimeout(t); resolve(m); });
+        child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+      });
+    },
+    async tool(name, args) {
+      const r = await this.call('tools/call', { name, arguments: args });
+      return { isError: r.result.isError === true, data: JSON.parse(r.result.content[0].text) };
+    },
+    stop() { child.stdin.end(); child.kill(); },
+  };
+}
+
+test('02 MCP buy_api auto-delivers; same idempotency key never double-pays', async () => {
+  const app = await makeApp();
+  const mcp = startMcp({ ALLOWANCE402_URL: app.base, AGENT_TOKEN: 'test-agent' });
+  try {
+    await mcp.call('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 't', version: '1' } });
+    const list = await mcp.call('tools/list');
+    assert.equal(list.result.tools.length, 6);
+    const buy = await mcp.tool('buy_api', { idempotencyKey: 'mcp-buy-1' });
+    assert.equal(buy.isError, false, JSON.stringify(buy.data));
+    assert.equal(buy.data.status, 'delivered');
+    assert.ok(buy.data.hash);
+    const again = await mcp.tool('buy_api', { idempotencyKey: 'mcp-buy-1' });
+    assert.equal(again.data.orderId, buy.data.orderId);
+    const paid = app.ledger.listOrders({}).filter((o) => o.hash);
+    assert.equal(paid.length, 1);
+    const retry = await mcp.tool('retry_delivery', { orderId: buy.data.orderId });
+    assert.equal(retry.data.status, 'delivered');
+    assert.equal(app.ledger.listOrders({}).filter((o) => o.hash).length, 1);
+  } finally { mcp.stop(); app.close(); }
+});
+
+test('02 MCP buy_api needs approval, owner approves, retry_delivery delivers', async () => {
+  const app = await makeApp({ policy: { approvalThresholdXlm: 0.1 } });
+  const mcp = startMcp({ ALLOWANCE402_URL: app.base, AGENT_TOKEN: 'test-agent' });
+  try {
+    await mcp.call('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 't', version: '1' } });
+    const buy = await mcp.tool('buy_api', { idempotencyKey: 'mcp-buy-2' });
+    assert.equal(buy.data.decision, 'needs_approval');
+    assert.ok(buy.data.orderId && buy.data.approvalId);
+    assert.ok(!buy.data.hash);
+    const approved = await app.call('POST', `/api/approvals/${buy.data.approvalId}/approve`);
+    assert.equal(approved.status, 200);
+    const result = await mcp.tool('get_order_result', { orderId: buy.data.orderId });
+    assert.equal(result.data.status, 'delivered');
+    const retry = await mcp.tool('retry_delivery', { orderId: buy.data.orderId });
+    assert.equal(retry.data.status, 'delivered');
+    assert.equal(app.ledger.listOrders({}).filter((o) => o.hash).length, 1);
+  } finally { mcp.stop(); app.close(); }
+});
+
+test('02 MCP buy_api rejected by owner: no payment', async () => {
+  const app = await makeApp({ policy: { approvalThresholdXlm: 0.1 } });
+  const mcp = startMcp({ ALLOWANCE402_URL: app.base, AGENT_TOKEN: 'test-agent' });
+  try {
+    await mcp.call('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 't', version: '1' } });
+    const buy = await mcp.tool('buy_api', { idempotencyKey: 'mcp-buy-3' });
+    const rejected = await app.call('POST', `/api/approvals/${buy.data.approvalId}/reject`);
+    assert.equal(rejected.json.status, 'rejected');
+    assert.equal(app.ledger.listOrders({}).filter((o) => o.hash).length, 0);
+  } finally { mcp.stop(); app.close(); }
+});

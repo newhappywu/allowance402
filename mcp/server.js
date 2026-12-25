@@ -2,8 +2,8 @@
 /**
  * Allowance402 MCP server (stdio, JSON-RPC, no dependencies).
  *
- * Exposes exactly four agent-scoped tools — get_budget, get_quote,
- * request_payment, get_order_result — backed by the Allowance402 agent API
+ * Exposes exactly six agent-scoped tools — get_budget, get_quote,
+ * request_payment, buy_api, retry_delivery, get_order_result — backed by the Allowance402 agent API
  * using an agent token. There are deliberately NO admin tools: an MCP
  * client holding an agent token cannot approve its own payments, change
  * policy, freeze the agent, or top up funds.
@@ -93,6 +93,44 @@ const TOOLS = [
       additionalProperties: false,
     },
   },
+
+  {
+    name: 'buy_api',
+    description:
+      'Buy a paid API resource end-to-end: fetch the merchant quote (HTTP 402), ' +
+      'pay from this agent\'s allowance if policy allows, and return the delivered ' +
+      'data. Above the approval threshold it returns decision "needs_approval" ' +
+      'with orderId and approvalId; after the owner approves, poll ' +
+      'get_order_result or call retry_delivery. Reuse the same idempotencyKey ' +
+      'when retrying the same purchase so it never double-pays.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        merchantId: { type: 'string', description: 'Merchant identifier (optional).' },
+        taskId: { type: 'string', description: 'Caller task identifier (optional).' },
+        idempotencyKey: {
+          type: 'string',
+          description: 'Idempotency key; auto-generated when omitted. Reuse the same key when retrying the same purchase.',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'retry_delivery',
+    description:
+      'Retry delivery of an already-paid paid-API order (e.g. after owner ' +
+      'approval or a merchant outage). This never pays again; it only ' +
+      're-requests the data with the existing payment proof.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        orderId: { type: 'string', description: 'Order id returned by buy_api.' },
+      },
+      required: ['orderId'],
+      additionalProperties: false,
+    },
+  },
   {
     name: 'get_order_result',
     description:
@@ -140,8 +178,8 @@ async function apiRequest(method, path, body) {
   // 202 (needs approval) and 403 with a business decision (denied) are
   // normal payment outcomes, returned to the caller as regular results.
   const isBusinessResult =
-    parsed !== null && typeof parsed === 'object' && 'decision' in parsed;
-  if (res.ok || (res.status === 403 && isBusinessResult)) {
+    parsed !== null && typeof parsed === 'object' && ('decision' in parsed || 'orderId' in parsed);
+  if (res.ok || ([403, 410].includes(res.status) && isBusinessResult)) {
     return parsed;
   }
   const detail =
@@ -174,6 +212,18 @@ async function callTool(name, args) {
       const body = { ...input, idempotencyKey: input.idempotencyKey || randomUUID() };
       return textResult(await apiRequest('POST', '/api/agent/pay', body));
     }
+    case 'buy_api': {
+      const body = { ...input, idempotencyKey: input.idempotencyKey || randomUUID() };
+      return textResult(await apiRequest('POST', '/api/agent/buy-api', body));
+    }
+    case 'retry_delivery': {
+      if (!input.orderId) {
+        return textResult('retry_delivery requires an orderId argument.', true);
+      }
+      return textResult(
+        await apiRequest('POST', `/api/orders/${encodeURIComponent(input.orderId)}/deliver`, {}),
+      );
+    }
     case 'get_order_result': {
       if (!input.orderId) {
         return textResult('get_order_result requires an orderId argument.', true);
@@ -200,7 +250,7 @@ async function handle(message) {
           result: {
             protocolVersion: params?.protocolVersion || '2024-11-05',
             capabilities: { tools: {} },
-            serverInfo: { name: 'allowance402', version: '0.1.0' },
+            serverInfo: { name: 'allowance402', version: '0.3.0' },
           },
         });
         return;

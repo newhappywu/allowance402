@@ -395,15 +395,21 @@ export class Ledger {
    */
   totals(agentId, asset, window = {}) {
     const key = assetKey(asset);
+    // excludeOrderId: drop one order (and its reservation) by ID, so an
+    // approval re-check never subtracts another order's reservation when
+    // the approved order was created in a previous period (v0.3.0 01).
+    const excl = window.excludeOrderId ?? null;
     const settled = this.db.prepare(
       `SELECT COALESCE(SUM(amount_minor),0) AS total FROM orders
        WHERE agent_id = ? AND status IN ('settled','delivered','paid_pending_delivery')
          AND (CASE WHEN asset_issuer IS NULL THEN asset_code ELSE asset_code || ':' || asset_issuer END) = ?
          ${window.day ? "AND substr(settled_at,1,10) = ?" : ''}
          ${window.month ? "AND substr(settled_at,1,7) = ?" : ''}
-         ${window.taskId ? 'AND task_id = ?' : ''}`,
+         ${window.taskId ? 'AND task_id = ?' : ''}
+         ${excl ? 'AND id != ?' : ''}`,
     ).get(agentId, key, ...(window.day ? [window.day] : []),
-      ...(window.month ? [window.month] : []), ...(window.taskId ? [window.taskId] : []));
+      ...(window.month ? [window.month] : []), ...(window.taskId ? [window.taskId] : []),
+      ...(excl ? [excl] : []));
     const reserved = this.db.prepare(
       `SELECT COALESCE(SUM(r.amount_minor),0) AS total FROM reservations r
        JOIN orders o ON o.id = r.order_id
@@ -411,9 +417,11 @@ export class Ledger {
          AND (CASE WHEN r.asset_issuer IS NULL THEN r.asset_code ELSE r.asset_code || ':' || r.asset_issuer END) = ?
          ${window.day ? "AND substr(o.created_at,1,10) = ?" : ''}
          ${window.month ? "AND substr(o.created_at,1,7) = ?" : ''}
-         ${window.taskId ? 'AND o.task_id = ?' : ''}`,
+         ${window.taskId ? 'AND o.task_id = ?' : ''}
+         ${excl ? 'AND r.order_id != ?' : ''}`,
     ).get(agentId, key, ...(window.day ? [window.day] : []),
-      ...(window.month ? [window.month] : []), ...(window.taskId ? [window.taskId] : []));
+      ...(window.month ? [window.month] : []), ...(window.taskId ? [window.taskId] : []),
+      ...(excl ? [excl] : []));
     return { settledMinor: settled.total, reservedMinor: reserved.total };
   }
 

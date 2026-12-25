@@ -263,7 +263,7 @@ function startMcp(env) {
   };
 }
 
-test('MCP server: initialize, tools/list (4 agent tools, no admin), tools/call get_budget', async () => {
+test('MCP server: initialize, tools/list (6 agent tools, no admin), tools/call get_budget', async () => {
   const mcp = startMcp({ ALLOWANCE402_URL: base, AGENT_TOKEN: TOKEN });
   try {
     const init = await mcp.call('initialize', {
@@ -281,7 +281,7 @@ test('MCP server: initialize, tools/list (4 agent tools, no admin), tools/call g
 
     const list = await mcp.call('tools/list');
     const names = list.result.tools.map((t) => t.name).sort();
-    assert.deepEqual(names, ['get_budget', 'get_order_result', 'get_quote', 'request_payment']);
+    assert.deepEqual(names, ['buy_api', 'get_budget', 'get_order_result', 'get_quote', 'request_payment', 'retry_delivery']);
     for (const tool of list.result.tools) {
       assert.ok(tool.inputSchema, `${tool.name} should have an inputSchema`);
       assert.equal(tool.inputSchema.type, 'object');
