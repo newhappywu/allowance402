@@ -18,6 +18,7 @@ import { join } from 'node:path';
 import { setupTestnet } from './setup-testnet.js';
 import { createApp } from '../src/server.js';
 import { agentTokensFromEnv } from '../src/auth.js';
+import { reconciliationRow } from './reconcile-row.js';
 
 const lines = [];
 const log = (s = '') => { console.log(s); lines.push(s); };
@@ -95,6 +96,12 @@ const admin = async (method, path, body) => {
 };
 
 const rows = [];
+// Reconciliation reads the final order record, not intermediate
+// responses or constants (guide 02).
+const finalOrder = async (orderId) => {
+  const data = await tool('get_order_result', { orderId });
+  return data.order ?? data;
+};
 try {
   const init = await rpc('initialize', {
     protocolVersion: '2024-11-05', capabilities: {},
@@ -107,7 +114,8 @@ try {
   const budgetA = await tool('get_budget');
   const quoteA = await tool('get_quote');
   const buyA = await tool('buy_api', { idempotencyKey: `e2e-a-${Date.now()}` });
-  rows.push(['A auto', quoteA.priceMinor ?? quoteA.amountMinor, buyA.orderId, buyA.hash, buyA.status, buyA.feeMinor]);
+  const finalA = await finalOrder(buyA.orderId);
+  rows.push(reconciliationRow('A auto', finalA, quoteA));
 
   log('\n=== Scenario B: owner lowers threshold to 0.1 -> approval -> delivery ===');
   await admin('POST', '/api/agents/default/policy', { approvalThresholdXlm: 0.1 });
@@ -115,24 +123,26 @@ try {
   if (buyB.decision !== 'needs_approval') throw new Error(`expected needs_approval, got ${JSON.stringify(buyB)}`);
   await admin('POST', `/api/approvals/${buyB.approvalId}/approve`);
   const deliveredB = await tool('retry_delivery', { orderId: buyB.orderId });
-  rows.push(['B approval', buyB.challenge?.priceMinor ?? 5000000, buyB.orderId, deliveredB.hash ?? buyB.hash, deliveredB.status, deliveredB.feeMinor]);
+  const finalB = await finalOrder(buyB.orderId);
+  rows.push(reconciliationRow('B approval', finalB, buyB.challenge ?? null));
 
   log('\n=== Scenario C: owner lowers daily budget to 1.1 -> over-budget denied ===');
   await admin('POST', '/api/agents/default/policy', { dailyLimitXlm: 1.1 });
   const buyC = await tool('buy_api', { idempotencyKey: `e2e-c-${Date.now()}` });
-  rows.push(['C denied', 5000000, buyC.orderId, buyC.hash ?? '(none)', buyC.decision ?? buyC.status, buyC.feeMinor]);
+  const finalC = await finalOrder(buyC.orderId);
+  rows.push(reconciliationRow('C denied', finalC));
   const budgetEnd = await tool('get_budget');
 
   log('\n=== Reconciliation ===');
-  log('| scenario | price (minor) | order | tx hash | status | fee (minor) |');
+  log('| scenario | price (minor) | order | tx hash | status | fee actual (stroops) |');
   log('|---|---|---|---|---|---|');
-  for (const r of rows) log(`| ${r[0]} | ${r[1]} | ${r[2]} | ${r[3]} | ${r[4]} | ${r[5] ?? ''} |`);
-  log(`Remaining today (XLM): ${budgetEnd.remainingToday}`);
+  for (const r of rows) log(`| ${r[0]} | ${r[1]} | ${r[2]} | ${r[3]} | ${r[4]} | ${r[5]} |`);
+  log(`Remaining today (XLM): ${budgetEnd.remainingToday} (${budgetEnd.remainingTodayMinor ?? '待对账'} stroops)`);
   log('Asset: XLM on Stellar testnet. Stablecoin MCP purchase: PENDING acceptance (merchant quotes XLM).');
 
-  const okA = buyA.status === 'delivered' && buyA.hash;
-  const okB = deliveredB.status === 'delivered';
-  const okC = !buyC.hash && (buyC.decision === 'denied' || buyC.status === 'denied');
+  const okA = finalA.status === 'delivered' && finalA.hash;
+  const okB = deliveredB.status === 'delivered' && finalB.status === 'delivered';
+  const okC = !finalC.hash && finalC.status === 'denied';
   writeFileSync('docs/mcp-e2e-session.md',
     `# MCP client end-to-end purchase — terminal session (v0.3.0 checklist 03)\n\n` +
     `Recorded ${new Date().toISOString()} against Stellar testnet, independent merchant process, ` +

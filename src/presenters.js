@@ -2,6 +2,7 @@
 // from server.js. Read-only shaping of agents, approvals, orders and
 // budgets for API responses; no payment mutation happens here.
 import { XLM_ASSET } from './assets.js';
+import { fromStroops, toStroops } from './policy.js';
 
 export function createPresenters({ totalsFor, chain }) {
   function orderResult(order, extra = {}) {
@@ -73,6 +74,18 @@ export function createPresenters({ totalsFor, chain }) {
 
   function budgetFor(agent) {
     const totals = totalsFor(agent.id, XLM_ASSET);
+    // Subtract in stroops (integer minor units), format last: float
+    // subtraction displayed 1.1 - 0.5 - 0.5 as 0.10000000000000009
+    // instead of 0.1 (guide 02).
+    const dailyLimitMinor = toStroops(agent.policy.dailyLimitXlm);
+    const remainingTodayMinor = Math.max(
+      0, dailyLimitMinor - totals.spentTodayMinor - totals.reservedTodayMinor,
+    );
+    const monthlyLimitMinor = agent.policy.monthlyLimitXlm === null
+      ? null : toStroops(agent.policy.monthlyLimitXlm);
+    const remainingThisMonthMinor = monthlyLimitMinor === null
+      ? null
+      : Math.max(0, monthlyLimitMinor - totals.spentMonthMinor - totals.reservedMonthMinor);
     return {
       agentId: agent.id,
       name: agent.name,
@@ -81,15 +94,22 @@ export function createPresenters({ totalsFor, chain }) {
       publicKey: agent.publicKey ?? chain.agentAccount?.(agent.id),
       asset: 'XLM',
       dailyLimit: agent.policy.dailyLimitXlm,
-      spentToday: totals.spentTodayXlm,
-      reservedToday: totals.reservedTodayXlm,
-      remainingToday: Math.max(0, agent.policy.dailyLimitXlm - totals.spentTodayXlm - totals.reservedTodayXlm),
+      dailyLimitMinor,
+      spentToday: fromStroops(totals.spentTodayMinor),
+      spentTodayMinor: totals.spentTodayMinor,
+      reservedToday: fromStroops(totals.reservedTodayMinor),
+      reservedTodayMinor: totals.reservedTodayMinor,
+      remainingToday: fromStroops(remainingTodayMinor),
+      remainingTodayMinor,
       monthlyLimit: agent.policy.monthlyLimitXlm,
-      spentThisMonth: totals.spentMonthXlm,
-      reservedThisMonth: totals.reservedMonthXlm,
-      remainingThisMonth: agent.policy.monthlyLimitXlm === null
-        ? null
-        : Math.max(0, agent.policy.monthlyLimitXlm - totals.spentMonthXlm - totals.reservedMonthXlm),
+      monthlyLimitMinor,
+      spentThisMonth: fromStroops(totals.spentMonthMinor),
+      spentThisMonthMinor: totals.spentMonthMinor,
+      reservedThisMonth: fromStroops(totals.reservedMonthMinor),
+      reservedThisMonthMinor: totals.reservedMonthMinor,
+      remainingThisMonth: remainingThisMonthMinor === null
+        ? null : fromStroops(remainingThisMonthMinor),
+      remainingThisMonthMinor,
       taskLimit: agent.policy.taskLimitXlm,
       approvalThreshold: agent.policy.approvalThresholdXlm,
       perTxLimit: agent.policy.perTxLimitXlm,

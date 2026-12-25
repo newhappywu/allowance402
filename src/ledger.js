@@ -69,6 +69,11 @@ CREATE TABLE IF NOT EXISTS reservations (
   agent_id TEXT NOT NULL, amount_minor INTEGER NOT NULL,
   asset_code TEXT NOT NULL, asset_issuer TEXT,
   status TEXT NOT NULL DEFAULT 'active', -- active | settled | released
+  -- Budget-period attribution: the day/month this reservation counts
+  -- against. Starts at order creation; owner approval of a cross-period
+  -- order migrates it to the approval time (guide 03). NULL on legacy
+  -- rows means "order creation time" (backfilled on open).
+  attributed_at TEXT,
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS approvals (
@@ -208,11 +213,7 @@ export class Ledger {
         throw new Error(`integrity_check: ${Object.values(integrity)[0]}`);
       }
       this.db.exec(SCHEMA);
-      // v0.3.0 fee columns on pre-existing ledgers (04).
-      const cols = this.db.prepare('PRAGMA table_info(orders)').all().map((c) => c.name);
-      for (const [col, type] of [['fee_estimated_minor','INTEGER'],['fee_actual_minor','INTEGER'],['fee_asset','TEXT'],['fee_status','TEXT']]) {
-        if (!cols.includes(col)) this.db.exec(`ALTER TABLE orders ADD COLUMN ${col} ${type}`);
-      }
+      this._migrateColumns();
       this.db
         .prepare('INSERT OR IGNORE INTO meta(key, value) VALUES (?, ?)')
         .run('version', String(LEDGER_VERSION));
@@ -228,6 +229,27 @@ export class Ledger {
     }
 
     if (legacy) this._importLegacy(legacy);
+  }
+
+  /** Add columns introduced after a ledger was created; backfill defaults. */
+  _migrateColumns() {
+    // v0.3.0 fee columns on pre-existing ledgers (04).
+    const orderCols = this.db.prepare('PRAGMA table_info(orders)').all().map((c) => c.name);
+    for (const [col, type] of [['fee_estimated_minor','INTEGER'],['fee_actual_minor','INTEGER'],['fee_asset','TEXT'],['fee_status','TEXT']]) {
+      if (!orderCols.includes(col)) this.db.exec(`ALTER TABLE orders ADD COLUMN ${col} ${type}`);
+    }
+    // Reservation attribution (guide 03): legacy rows default to the
+    // order's creation time.
+    const resCols = this.db.prepare('PRAGMA table_info(reservations)').all().map((c) => c.name);
+    if (!resCols.includes('attributed_at')) {
+      this.db.exec('ALTER TABLE reservations ADD COLUMN attributed_at TEXT');
+    }
+    this.db.exec(
+      `UPDATE reservations SET attributed_at = COALESCE(
+         (SELECT created_at FROM orders WHERE orders.id = reservations.order_id),
+         created_at)
+       WHERE attributed_at IS NULL`,
+    );
   }
 
   _importLegacy(legacy) {
@@ -284,9 +306,9 @@ export class Ledger {
         ).run(approval.id, orderId, approval.agentId, 'pending',
           JSON.stringify(approval.reasons ?? []), approval.createdAt ?? at);
         this.db.prepare(
-          `INSERT INTO reservations(order_id,agent_id,amount_minor,asset_code,asset_issuer,status,created_at,updated_at)
-           VALUES (?,?,?,?,?,'active',?,?)`,
-        ).run(orderId, approval.agentId, amountMinor, 'XLM', null, at, at);
+          `INSERT INTO reservations(order_id,agent_id,amount_minor,asset_code,asset_issuer,status,attributed_at,created_at,updated_at)
+           VALUES (?,?,?,?,?,'active',?,?,?)`,
+        ).run(orderId, approval.agentId, amountMinor, 'XLM', null, approval.createdAt ?? at, at, at);
       }
       for (const hash of legacy.usedTxHashes ?? []) {
         this.db.prepare('INSERT OR IGNORE INTO used_tx(hash,redeemed_at) VALUES (?,?)').run(hash, at);
@@ -404,8 +426,9 @@ export class Ledger {
   /**
    * Settled + reserved totals for an agent/asset over a window.
    * window: {day: 'YYYY-MM-DD'} | {month: 'YYYY-MM'} | {taskId} | {}
-   * Reserved counts active reservations created in the window (day/month)
-   * or attached to the task; settled counts by settled_at.
+   * Reserved counts active reservations *attributed* to the window
+   * (day/month; legacy rows fall back to order creation) or attached to
+   * the task; settled counts by settled_at.
    */
   totals(agentId, asset, window = {}) {
     const key = assetKey(asset);
@@ -429,8 +452,8 @@ export class Ledger {
        JOIN orders o ON o.id = r.order_id
        WHERE r.agent_id = ? AND r.status = 'active'
          AND (CASE WHEN r.asset_issuer IS NULL THEN r.asset_code ELSE r.asset_code || ':' || r.asset_issuer END) = ?
-         ${window.day ? "AND substr(o.created_at,1,10) = ?" : ''}
-         ${window.month ? "AND substr(o.created_at,1,7) = ?" : ''}
+         ${window.day ? "AND substr(COALESCE(r.attributed_at, o.created_at),1,10) = ?" : ''}
+         ${window.month ? "AND substr(COALESCE(r.attributed_at, o.created_at),1,7) = ?" : ''}
          ${window.taskId ? 'AND o.task_id = ?' : ''}
          ${excl ? 'AND r.order_id != ?' : ''}`,
     ).get(agentId, key, ...(window.day ? [window.day] : []),
@@ -505,10 +528,37 @@ export class Ledger {
 
   insertReservation(order) {
     const at = nowIso();
+    // Attribution starts at order creation (the caller's clock, which may
+    // be injected in tests), not at wall-clock insert time.
+    const attributedAt = order.createdAt ?? at;
     this.db.prepare(
-      `INSERT INTO reservations(order_id,agent_id,amount_minor,asset_code,asset_issuer,status,created_at,updated_at)
-       VALUES (?,?,?,?,?,'active',?,?)`,
-    ).run(order.id, order.agentId, order.amountMinor, order.asset.code, order.asset.issuer, at, at);
+      `INSERT INTO reservations(order_id,agent_id,amount_minor,asset_code,asset_issuer,status,attributed_at,created_at,updated_at)
+       VALUES (?,?,?,?,?,'active',?,?,?)`,
+    ).run(order.id, order.agentId, order.amountMinor, order.asset.code, order.asset.issuer, attributedAt, at, at);
+  }
+
+  getReservation(orderId) {
+    const row = this.db.prepare('SELECT * FROM reservations WHERE order_id = ?').get(orderId);
+    if (!row) return null;
+    return {
+      orderId: row.order_id, agentId: row.agent_id, amountMinor: row.amount_minor,
+      status: row.status,
+      attributedAt: row.attributed_at ?? this.getOrder(orderId)?.createdAt ?? row.created_at,
+      createdAt: row.created_at, updatedAt: row.updated_at,
+    };
+  }
+
+  /**
+   * Move an active reservation's budget attribution to a new period.
+   * Called inside the approval transaction so the hard-cap check, the
+   * approval state change and the attribution move commit together;
+   * the chain call happens after commit (guide 03).
+   */
+  migrateReservationAttribution(orderId, attributedAt) {
+    const result = this.db.prepare(
+      "UPDATE reservations SET attributed_at = ?, updated_at = ? WHERE order_id = ? AND status = 'active'",
+    ).run(attributedAt, nowIso(), orderId);
+    return result.changes === 1;
   }
 
   setReservationStatus(orderId, status) {
@@ -626,11 +676,13 @@ export class Ledger {
       this.db = new DatabaseSync(dbPath);
       this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
       this.db.exec(SCHEMA);
+      this._migrateColumns();
       this._importLegacy(legacy);
     } else {
       copyFileSync(backupPath, dbPath);
       this.db = new DatabaseSync(dbPath);
       this.db.exec(SCHEMA);
+      this._migrateColumns();
     }
     const report = this.reconcile();
     this.readOnly = false;

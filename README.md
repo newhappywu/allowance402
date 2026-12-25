@@ -15,6 +15,19 @@ hash.
 Built for **Stellar Hacks: Full Orbit** (DoraHacks). Everything runs on
 **Stellar testnet** — no real funds anywhere.
 
+## For judges (30 seconds, no keys, no install)
+
+- ▶️ **[Demo video](docs/demo.mp4)** (~98 seconds, English captions)
+- 📄 **[Static case page](docs/judge.md)** — auto-approved, human-approved
+  and budget-denied purchases with order IDs, policy reasons, delivery
+  receipts and public Horizon/explorer links (historical testnet replay,
+  recorded 2026-12-25; full session in
+  [docs/mcp-e2e-session.md](docs/mcp-e2e-session.md))
+- 💻 **[Source code](https://github.com/yinjiangchong/allowance402)**
+- 🔁 **Reproduce:** `npm ci && npm test` (mock chain, no network);
+  full testnet run: `npm run setup:testnet && npm run demo:mcp`
+  (see [docs/judge.md](docs/judge.md#developer-full-testnet-run))
+
 ## Quick start (3 steps)
 
 Requires Node.js ≥ 22.5 (built-in `node:sqlite`). One runtime dependency (`@stellar/stellar-sdk`).
@@ -258,8 +271,8 @@ Transactions from verification runs (2026-12-25), verifiable on
 | Checklist demo: owner refill to cap | [`4fe018e0…2d9`](https://stellar.expert/explorer/testnet/tx/4fe018e00a78b43957aed921c6bbb05d5cda0b8152a23b3664e47ec2ee7fc2d9) |
 | Checklist demo: testnet USD issuance to agent | [`ac4ed256…79d`](https://stellar.expert/explorer/testnet/tx/ac4ed256029a24241f1ab003d904e24786c2326ec950cd778a96db03d7ece79d) |
 | Checklist demo: 2 USD stablecoin payment (issuer-bound) | [`20ef97c5…578`](https://stellar.expert/explorer/testnet/tx/20ef97c526a2abf28220a2462ef6bfb0aeb729a81eec9179c12e99815136d578) |
-| v0.3.0 MCP client E2E: auto-approved buy_api | [`d1a71b8d…d209`](https://stellar.expert/explorer/testnet/tx/d1a71b8dea966976c8051acbcb62780dc74164ef9e35b196586e550e638dd209) |
-| v0.3.0 MCP client E2E: approval-then-delivery | [`370a8ea1…be5`](https://stellar.expert/explorer/testnet/tx/370a8ea1196c46cf5ffff93e455593f01369eb2201bfdc3638a7f2b19ab9fbe5) |
+| v0.3.0 MCP client E2E: auto-approved buy_api (2026-12-25 rerun) | [`d725074e…f77`](https://stellar.expert/explorer/testnet/tx/d725074eaa499f559e7dbb71da6190175fbdb05fdc2bd43781b83466be535f77) |
+| v0.3.0 MCP client E2E: approval-then-delivery (2026-12-25 rerun) | [`8b1a1704…424`](https://stellar.expert/explorer/testnet/tx/8b1a1704de6f2fc052cd98ce4369353a9f1e5c6053e199a80975430c58627424) |
 | Checklist demo: SDK buy-api purchase | [`9bedf078…e4e`](https://stellar.expert/explorer/testnet/tx/9bedf07825e6cd074822658892897746f0a10e516039b9f312f06386c4f98e4e) |
 
 Kill switch, CSV export and restart persistence are covered by the demo run

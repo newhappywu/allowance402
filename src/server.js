@@ -148,8 +148,12 @@ export function createApp({
   }
   const agentTag = (agent) => ({ agentId: agent.id, agentName: agent.name });
 
-  // Budget periods are UTC calendar day/month (settled_at / created_at
-  // ISO dates); task budgets span the task lifetime.
+  // Budget periods are UTC calendar day/month. Settled spend counts by
+  // settled_at; active reservations count by their attribution time
+  // (order creation, migrated to approval time for cross-period
+  // approvals — guide 03). Task budgets span the task lifetime.
+  // Minor-unit totals ride along so display math subtracts in stroops,
+  // never floats (guide 02).
   function totalsFor(agentId, asset, taskId = null, excludeOrderId = null) {
     const day = ledger.totals(agentId, asset, { day: today(), excludeOrderId });
     const month = ledger.totals(agentId, asset, { month: thisMonth(), excludeOrderId });
@@ -161,6 +165,12 @@ export function createApp({
       reservedMonthXlm: fromStroops(month.reservedMinor),
       spentTaskXlm: fromStroops(task.settledMinor),
       reservedTaskXlm: fromStroops(task.reservedMinor),
+      spentTodayMinor: day.settledMinor,
+      reservedTodayMinor: day.reservedMinor,
+      spentMonthMinor: month.settledMinor,
+      reservedMonthMinor: month.reservedMinor,
+      spentTaskMinor: task.settledMinor,
+      reservedTaskMinor: task.reservedMinor,
     };
   }
 
@@ -667,13 +677,15 @@ export function createApp({
       };
     }
     if (action === 'reject') {
-      if (!ledger.transitionApproval(id, 'rejected', actor)) {
-        return { status: 200, body: { status: ledger.getApproval(id).status, duplicate: true } };
-      }
-      ledger.tx(() => {
+      const won = ledger.tx(() => {
+        if (!ledger.transitionApproval(id, 'rejected', actor)) return false;
         ledger.updateOrder(order.id, { status: 'rejected', decision: 'rejected' });
         ledger.setReservationStatus(order.id, 'released');
+        return true;
       });
+      if (!won) {
+        return { status: 200, body: { status: ledger.getApproval(id).status, duplicate: true } };
+      }
       log({
         kind: 'approval_rejected', ...agentTag(agent), actor, orderId: order.id,
         approvalId: id, amountMinor: order.amountMinor, asset: assetKey(order.asset),
@@ -690,8 +702,8 @@ export function createApp({
       return { status: 403, body: { status: 'blocked', reasons: ['agent is frozen by the owner kill switch'] } };
     }
     if (order.quote?.expiresAt && nowDate() >= new Date(order.quote.expiresAt)) {
-      ledger.transitionApproval(id, 'expired', actor);
       ledger.tx(() => {
+        ledger.transitionApproval(id, 'expired', actor);
         ledger.updateOrder(order.id, { status: 'expired', reasons: ['quote expired before approval; no payment made'] });
         ledger.setReservationStatus(order.id, 'released');
       });
@@ -701,31 +713,41 @@ export function createApp({
       });
       return { status: 410, body: { status: 'expired', ...orderResult(ledger.getOrder(order.id)) } };
     }
-    // Hard caps re-checked in one transaction, excluding this order by ID
-    // (not by subtracting its amount, which would eat other orders'
-    // reservations when this order was created in a previous period).
-    const hard = ledger.tx(() => {
-      const totals = totalsFor(agent.id, order.asset, order.taskId, order.id);
-      return evaluateOwnerApproval(
-        agent.policy,
+    // One transaction (guide 03): re-check current-period hard caps
+    // excluding this order by ID (not by subtracting its amount, which
+    // would eat other orders' reservations), change the approval state,
+    // and migrate the reservation's budget attribution to the approval
+    // time. The order keeps its original creation time. From commit
+    // until the chain settles or definitively fails, today's budget
+    // shows this amount as reserved — including unknown outcomes.
+    // The network call (executeOrder) stays outside the transaction.
+    const outcome = ledger.tx(() => {
+      const freshAgent = ledger.getAgent(agent.id) ?? agent;
+      const totals = totalsFor(freshAgent.id, order.asset, order.taskId, order.id);
+      const hard = evaluateOwnerApproval(
+        freshAgent.policy,
         { amountMinor: order.amountMinor, taskId: order.taskId },
         { ...totals, now: nowDate() },
       );
-    });
-    if (!hard.ok) {
-      ledger.transitionApproval(id, 'blocked', actor);
-      ledger.tx(() => {
+      if (!hard.ok) {
+        if (!ledger.transitionApproval(id, 'blocked', actor)) return { kind: 'duplicate' };
         ledger.updateOrder(order.id, { status: 'denied', reasons: hard.reasons });
         ledger.setReservationStatus(order.id, 'released');
-      });
+        return { kind: 'blocked', reasons: hard.reasons };
+      }
+      if (!ledger.transitionApproval(id, 'approved', actor)) return { kind: 'duplicate' };
+      ledger.migrateReservationAttribution(order.id, nowIso());
+      return { kind: 'approved' };
+    });
+    if (outcome.kind === 'duplicate') {
+      return { status: 200, body: { status: ledger.getApproval(id).status, duplicate: true, ...orderResult(ledger.getOrder(order.id)) } };
+    }
+    if (outcome.kind === 'blocked') {
       log({
         kind: 'approval_blocked', ...agentTag(agent), actor, orderId: order.id,
-        approvalId: id, reasons: hard.reasons,
+        approvalId: id, reasons: outcome.reasons,
       });
-      return { status: 403, body: { status: 'blocked', reasons: hard.reasons } };
-    }
-    if (!ledger.transitionApproval(id, 'approved', actor)) {
-      return { status: 200, body: { status: ledger.getApproval(id).status, duplicate: true, ...orderResult(ledger.getOrder(order.id)) } };
+      return { status: 403, body: { status: 'blocked', reasons: outcome.reasons } };
     }
     log({
       kind: 'approval_approved', ...agentTag(agent), actor, orderId: order.id, approvalId: id,
