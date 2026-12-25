@@ -14,6 +14,7 @@
 import { loadEnv } from '../src/env.js';
 import { MockChain, StellarTestnetChain, TESTNET_HORIZON } from '../src/chain.js';
 import { createMerchant } from '../src/merchant.js';
+import { createFeeDataset } from '../src/fee-dataset.js';
 import { XLM_ASSET, minorToAmountString } from '../src/x402.js';
 
 const env = loadEnv();
@@ -52,16 +53,12 @@ const { server } = createMerchant({
   priceMinor,
   asset: XLM_ASSET,
   resource,
-  // Fixed sample dataset, clearly labelled — not live market data. The
-  // timestamp is when this sample payload was served.
-  data: () => ({
-    insight:
-      'Stellar settles in ~5 seconds for a fraction of a cent, which makes ' +
-      'per-request agent payments practical where card rails are not.',
-    dataset: 'fixed sample data (not live)',
-    sample: true,
-    generatedAt: new Date().toISOString(),
-    source: 'allowance402 independent merchant (testnet sample data)',
+  // Sourced dataset: actual fees of the most recent testnet transactions,
+  // fetched from Horizon at delivery time with source URL, timestamp and
+  // aggregation method in the payload (src/fee-dataset.js). If Horizon is
+  // unreachable the payload says available:false instead of inventing data.
+  data: createFeeDataset({
+    horizonUrl: env.HORIZON_URL || process.env.HORIZON_URL || undefined,
   }),
 });
 

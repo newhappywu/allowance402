@@ -8,29 +8,92 @@
 // Scenario 1: merchant reprices 0.5 -> 0.7 between quote and buy; the
 //   contract denies it (0.1 above the authorized maximum), nothing is
 //   reserved or paid. Price restored to 0.5: purchase delivered, the
-//   assistant states a conclusion citing the delivered sample data.
+//   assistant states a conclusion citing the delivered sourced dataset.
 // Scenario 2: payment succeeds but delivery is interrupted (merchant
 //   returns 503 once, simulated outage); retry_delivery recovers the data
 //   with exactly one transaction hash.
-// Data is a FIXED SAMPLE dataset, labelled as such in the payload — not
-// live market data. Asset is XLM (testnet); no stablecoin claim.
-// Output: docs/ai-task-demo.md + docs/ai-task-demo.mp4 (rendered terminal
-// session). Secrets/tokens are never printed and the log is scanned for
-// them before anything is written.
-import { spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+// Data is a sourced dataset (src/fee-dataset.js): actual fees of the most
+// recent Stellar testnet transactions, fetched from Horizon at delivery
+// time with source URL, timestamp and method in the payload. If Horizon is
+// unreachable the payload says available:false and no figures are reported
+// or concluded from. Asset is XLM (testnet); no stablecoin claim.
+// Output: artifacts/ai-task/<runId>/session.txt + result.json (desensitized,
+// gitignored), docs/ai-task-demo.md, and docs/ai-task-demo.mp4 rendered from
+// the saved log. Payment and video export are separate steps: --skip-render
+// (or SKIP_RENDER=1) runs payments only, and a missing Python/Pillow/FFmpeg
+// leaves the previous video untouched and labelled as a previous run; the
+// saved log can be rendered later with `npm run render:ai-task -- --run
+// <runId>` without any new transaction. Secrets/tokens are never printed
+// and the log is scanned for them before anything is written.
+import { spawn } from 'node:child_process';
+import { copyFileSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setupTestnet } from './setup-testnet.js';
+import {
+  DEMO_HELP, DOCS_VIDEO, VIDEO_TITLE, buildResultRecord, detectRenderDeps,
+  formatMissingDeps, makeRunId, parseDemoArgs, renderSessionVideo,
+  rerenderCommand, runPaths, videoStatusMarkdown,
+} from './render-session-video.js';
 import { createApp } from '../src/server.js';
 import { createMerchant } from '../src/merchant.js';
+import { createFeeDataset } from '../src/fee-dataset.js';
 import { XLM_ASSET } from '../src/assets.js';
 import { agentTokensFromEnv } from '../src/auth.js';
+
+let demoOpts;
+try {
+  demoOpts = parseDemoArgs(process.argv.slice(2), process.env);
+} catch (err) {
+  console.error(`Error: ${err.message}\n\n${DEMO_HELP}`);
+  process.exit(2);
+}
+if (demoOpts.help) {
+  console.log(DEMO_HELP);
+  process.exit(0);
+}
+const runId = makeRunId();
+const paths = runPaths(runId);
+// Preflight the export dependencies BEFORE spending anything, so a first
+// run on a fresh machine learns about a missing Python/Pillow/FFmpeg up
+// front instead of after the payments. The demo still runs either way:
+// the log is saved and can be rendered later with no new transaction.
+if (!demoOpts.skipRender) {
+  const deps = detectRenderDeps();
+  if (!deps.ok) {
+    console.error('Note: video export dependencies are not ready yet; the demo');
+    console.error('will still run and save its log, but no new video will be');
+    console.error('produced this run (any existing docs/ai-task-demo.mp4 stays');
+    console.error('labelled as a previous run). Use --skip-render to silence this.');
+    console.error(formatMissingDeps(deps, {
+      sessionPath: paths.sessionPath, rerender: rerenderCommand(runId),
+    }));
+  }
+}
 
 const lines = [];
 const stamp = () => new Date().toISOString().slice(11, 19);
 const log = (s = '') => { const line = s ? `[${stamp()}] ${s}` : ''; console.log(line); lines.push(line); };
 const short = (h) => (h ? `${h.slice(0, 12)}...${h.slice(-6)}` : 'none');
+// Log a delivered fee-dataset payload exactly as sourced: name, source URL
+// and fetch time always; figures only when available:true, otherwise the
+// recorded error and an explicit no-figures note (never invented numbers).
+const logDataset = (data) => {
+  log(`[merchant response] dataset="${data.dataset}" available=${data.available}`);
+  log(`  source=${data.source?.name} url=${data.source?.url}`);
+  log(`  generatedAt=${data.generatedAt}`);
+  if (data.available) {
+    log(`  count=${data.count} medianFee=${data.medianFeeStroops} stroops ` +
+      `meanFee=${data.meanFeeStroops} minFee=${data.minFeeStroops} maxFee=${data.maxFeeStroops} ` +
+      `totalFee=${data.totalFeeStroops} stroops`);
+    log(`  window ledgers ${data.window.oldestLedger}..${data.window.newestLedger} ` +
+      `(${data.window.oldestCreatedAt} .. ${data.window.newestCreatedAt})`);
+    log(`  insight="${data.insight}"`);
+  } else {
+    log(`  error: ${data.error}`);
+    log('  no figures reported: source unavailable, nothing invented.');
+  }
+};
 
 const { chain, env } = await setupTestnet();
 if (chain.mode !== 'testnet') {
@@ -48,15 +111,11 @@ const merchant = createMerchant({
   priceMinor: 5_000_000, // 0.5 XLM
   asset: XLM_ASSET,
   resource: '/insight',
-  data: () => ({
-    dataset: 'fixed sample data (not live)',
-    sample: true,
-    generatedAt: new Date().toISOString(),
-    source: 'allowance402 independent merchant (testnet sample data)',
-    metric: { name: 'sample settlement latency', valueSeconds: 5, feeStroops: 100 },
-    insight:
-      'Stellar settles in ~5 seconds for a fraction of a cent, which makes ' +
-      'per-request agent payments practical where card rails are not.',
+  // Sourced dataset: actual fees of the most recent testnet transactions,
+  // fetched from Horizon at delivery time (src/fee-dataset.js). Honours
+  // HORIZON_URL like scripts/merchant.js. available:false if unreachable.
+  data: createFeeDataset({
+    horizonUrl: process.env.HORIZON_URL || undefined,
   }),
 });
 await new Promise((r) => merchant.server.listen(0, '127.0.0.1', r));
@@ -106,6 +165,7 @@ const tool = async (name, args = {}) => {
 const evidence = {};
 try {
   log('=== Allowance402 AI task demo - Stellar TESTNET, asset XLM ===');
+  log(`[run] runId=${runId} session log=${paths.sessionPath}`);
   log('[user task] Research assistant: within 5 XLM/day and at most 0.6 XLM');
   log('  for this purchase, buy one timestamped dataset and give one');
   log('  conclusion with its source.');
@@ -158,13 +218,20 @@ try {
   log(`[tool result] decision=${bought.decision} status=${bought.status} order=${bought.orderId}`);
   log(`  paid=${bought.amountMinor / 1e7} XLM tx=${bought.hash}`);
   log(`  explorer=${bought.explorerUrl}`);
-  log(`[merchant response] dataset="${data.dataset}" generatedAt=${data.generatedAt}`);
-  log(`  metric=${data.metric.name}: ${data.metric.valueSeconds}s, fee ${data.metric.feeStroops} stroops`);
-  log(`  insight="${data.insight}"`);
-  log(`[conclusion] Per-request agent payments are practical on Stellar:`);
-  log(`  the purchased sample reports ~${data.metric.valueSeconds}s settlement at a`);
-  log(`  ${data.metric.feeStroops}-stroop fee. Source: ${data.source},`);
-  log(`  generatedAt=${data.generatedAt} (fixed sample data, not live).`);
+  logDataset(data);
+  if (data.available) {
+    log('[conclusion] Per-request agent payments are practical on Stellar:');
+    log(`  across the ${data.count} most recent testnet transactions the median`);
+    log(`  fee actually charged was ${data.medianFeeStroops} stroops ` +
+      `(${data.medianFeeStroops / 1e7} XLM).`);
+    log(`  Source: ${data.source.name} ${data.source.url}`);
+    log(`  generatedAt=${data.generatedAt}.`);
+  } else {
+    log('[conclusion] The purchased dataset was unavailable at delivery time');
+    log(`  (${data.error}); no fee conclusion is drawn and no figures are`);
+    log(`  invented. Source attempted: ${data.source?.url}`);
+    log(`  generatedAt=${data.generatedAt}.`);
+  }
   evidence.bought = bought;
   if (bought.status !== 'delivered' || !bought.hash) throw new Error('purchase not delivered');
 
@@ -184,7 +251,7 @@ try {
   const recoveredData = recovered.apiResponse?.data ?? recovered.delivery;
   log(`[tool result] status=${recovered.status} tx=${recovered.hash}`);
   log(`  same single hash as before retry: ${recovered.hash === interrupted.hash}`);
-  log(`[merchant response] dataset="${recoveredData.dataset}" generatedAt=${recoveredData.generatedAt}`);
+  logDataset(recoveredData);
   evidence.interrupted = interrupted;
   evidence.recovered = recovered;
   if (recovered.status !== 'delivered' || recovered.hash !== interrupted.hash
@@ -200,7 +267,9 @@ try {
   log(`recovered       : order=${interrupted.orderId} paid=0.5 XLM tx=${short(interrupted.hash)} (one hash)`);
   log('[note] Asset is XLM on Stellar testnet. Stablecoin purchase is');
   log('  pending acceptance; XLM is not presented as USDC.');
-  log('[note] Dataset is fixed sample data, labelled in the payload.');
+  log('[note] Dataset is sourced from Horizon at delivery time (source URL,');
+  log('  timestamp and method in the payload); available:false means the');
+  log('  source was unreachable and no figures were reported.');
 
   // Desensitization gate: no token/secret values, no Stellar secret keys.
   const session = lines.join('\n');
@@ -211,12 +280,83 @@ try {
     throw new Error('secret material detected in session log; refusing to write demo artifacts');
   }
 
+  // Save the desensitized log + result record under the run directory first:
+  // rendering is a separate, repeatable step over this saved log and never
+  // needs another payment. artifacts/ is gitignored.
+  const recordedAt = new Date().toISOString();
+  mkdirSync(paths.runDir, { recursive: true });
+  writeFileSync(paths.sessionPath, `${session}\n`);
+
+  let video;
+  if (demoOpts.skipRender) {
+    video = { status: 'skipped', path: null, generatedAt: null,
+      detail: 'rendering skipped (--skip-render / SKIP_RENDER=1)' };
+    console.log('Video rendering skipped (--skip-render / SKIP_RENDER=1);');
+    console.log(`existing ${DOCS_VIDEO} (if any) is a previous run, not this one.`);
+    console.log(`Render later from the saved log (no new payment): ${rerenderCommand(runId)}`);
+  } else {
+    // Render into the run directory; only a successful render replaces the
+    // docs video, so a failure can never re-label an old video as this run.
+    const render = renderSessionVideo({
+      sessionPath: paths.sessionPath, outPath: paths.videoPath, title: VIDEO_TITLE,
+    });
+    if (render.ok) {
+      copyFileSync(paths.videoPath, DOCS_VIDEO);
+      video = { status: 'rendered', path: DOCS_VIDEO,
+        generatedAt: new Date().toISOString(), detail: null };
+      console.log(render.stdout || `Wrote ${paths.videoPath}`);
+      console.log(`Updated ${DOCS_VIDEO} from run ${runId}.`);
+    } else if (render.status === 'missing-deps') {
+      video = { status: 'missing-deps', path: null, generatedAt: null,
+        detail: `missing ${render.deps.missing.join(', ')}` };
+      console.error(formatMissingDeps(render.deps, {
+        sessionPath: paths.sessionPath, rerender: rerenderCommand(runId),
+      }));
+      console.error(`Video NOT updated: any existing ${DOCS_VIDEO} is a previous run.`);
+      process.exitCode = 1;
+    } else {
+      video = { status: 'render-failed', path: null, generatedAt: null,
+        detail: 'renderer failed; see console output' };
+      console.error('Video render failed; existing video was NOT updated ' +
+        `(${DOCS_VIDEO} remains a previous run).`);
+      if (render.detail) console.error(render.detail);
+      console.error(`Session log kept at ${paths.sessionPath}; re-render later ` +
+        `(no new payment): ${rerenderCommand(runId)}`);
+      process.exitCode = 1;
+    }
+  }
+
+  const record = buildResultRecord({
+    runId,
+    recordedAt,
+    orders: [
+      { scenario: 'price rises 0.5 -> 0.7 over the 0.6 cap', ...denied },
+      { scenario: 'buy at 0.5 within contract', ...bought },
+      { scenario: 'paid, delivery interrupted, retry_delivery', ...interrupted },
+    ],
+    dataset: data,
+    video,
+  });
+  writeFileSync(paths.resultPath, `${JSON.stringify(record, null, 2)}\n`);
+
+  const conclusion = data.available
+    ? `per-request agent payments are practical on Stellar — across the ` +
+      `${data.count} most recent testnet transactions the median fee actually ` +
+      `charged was ${data.medianFeeStroops} stroops ` +
+      `(${data.medianFeeStroops / 1e7} XLM). Source: ${data.source.name}, ` +
+      `${data.source.url}, generatedAt=${data.generatedAt}.`
+    : `the purchased dataset was unavailable at delivery time ` +
+      `(${data.error}), so no fee conclusion is drawn and no figures are ` +
+      `invented. Source attempted: ${data.source?.url}, ` +
+      `generatedAt=${data.generatedAt}.`;
+
   const md = `# AI research-assistant task demo (guide 05) — Stellar testnet
 
-Recorded ${new Date().toISOString()} by \`npm run demo:ai-task\`
-(\`scripts/ai-task-demo.js\`): an MCP client acting as a research assistant
-buys data under a budget on Stellar **testnet** (asset **XLM**; stablecoin
-purchase remains pending acceptance and XLM is not presented as USDC).
+Recorded ${recordedAt} by \`npm run demo:ai-task\`
+(\`scripts/ai-task-demo.js\`), run \`${runId}\`: an MCP client acting as a
+research assistant buys data under a budget on Stellar **testnet** (asset
+**XLM**; stablecoin purchase remains pending acceptance and XLM is not
+presented as USDC).
 
 - **Task:** within 5 XLM/day and at most 0.6 XLM for this purchase, buy one
   timestamped dataset and give one conclusion with its source.
@@ -230,8 +370,14 @@ purchase remains pending acceptance and XLM is not presented as USDC).
   Horizon, shares no ledger with the wallet server), started by the demo
   script so repricing and the delivery outage can be simulated
   deterministically. Both simulations are labelled in the log.
-- **Data:** fixed **sample** dataset, labelled \`fixed sample data (not
-  live)\` in the payload, with a \`generatedAt\` timestamp. Not live data.
+- **Data:** sourced dataset \`${data.dataset}\` — actual fees of the most
+  recent Stellar testnet transactions, fetched from Horizon at delivery
+  time (\`src/fee-dataset.js\`), with source URL, \`generatedAt\` timestamp
+  and aggregation method in the payload so the numbers can be recomputed.
+  This run: available=${data.available}, source ${data.source?.url},
+  generatedAt=${data.generatedAt}${data.available
+    ? `, count=${data.count}, medianFee=${data.medianFeeStroops} stroops`
+    : `, error: ${data.error} (no figures reported)`}.
 
 ## Evidence
 
@@ -241,14 +387,20 @@ purchase remains pending acceptance and XLM is not presented as USDC).
 | buy at 0.5 within contract | ${bought.orderId} | delivered | [${bought.hash}](https://stellar.expert/explorer/testnet/tx/${bought.hash}) |
 | paid, delivery interrupted (503), \`retry_delivery\` | ${interrupted.orderId} | delivered after retry, **one** hash before and after | [${interrupted.hash}](https://stellar.expert/explorer/testnet/tx/${interrupted.hash}) |
 
-**Conclusion given to the user:** per-request agent payments are practical
-on Stellar — the purchased sample reports ~5s settlement at a 100-stroop
-fee. Source: ${data.source}, generatedAt=${data.generatedAt} (fixed sample
-data, not live).
+**Conclusion given to the user:** ${conclusion}
 
-Video: [ai-task-demo.mp4](ai-task-demo.mp4) — rendered terminal session
-(desensitized; no tokens, keys or .env content), generated by
-\`scripts/render-terminal-video.py\` from the session below.
+## Run artifacts & video export
+
+- Run ID: \`${runId}\`
+- Desensitized session log: \`${paths.sessionPath}\` (repo-root-relative;
+  \`artifacts/\` is gitignored, so run products are not committed)
+- Result record (orders/hashes/status, no secrets): \`${paths.resultPath}\`
+- Re-render the video from the saved log only — no new payment or
+  transaction: \`${rerenderCommand(runId)}\`
+  (needs Python 3 + Pillow + FFmpeg; \`--skip-render\` / \`SKIP_RENDER=1\`
+  separates the payment flow from video export)
+
+${videoStatusMarkdown({ status: video.status, runId, generatedAt: video.generatedAt, detail: video.detail })}
 
 ## Terminal session
 
@@ -257,20 +409,10 @@ ${session}
 \`\`\`
 `;
   writeFileSync('docs/ai-task-demo.md', md);
-  const sessionFile = join(dir, 'session.txt');
-  writeFileSync(sessionFile, `${session}\n`);
-  const render = spawnSync('python3', [
-    'scripts/render-terminal-video.py', sessionFile,
-    'docs/ai-task-demo.mp4', 'Allowance402 AI task demo (testnet, sample data)',
-  ], { encoding: 'utf8' });
-  if (render.status === 0) {
-    console.log(render.stdout.trim());
-  } else {
-    console.error('Video render failed (session log above is the fallback record):');
-    console.error((render.stderr || '').slice(-2000));
-    process.exitCode = 1;
-  }
-  console.log('Wrote docs/ai-task-demo.md');
+  console.log(`Wrote docs/ai-task-demo.md (run ${runId})`);
+  console.log(`Session log: ${paths.sessionPath}`);
+  console.log(`Result record: ${paths.resultPath}`);
+  console.log(`Video status: ${video.status}`);
   console.log(`Hashes: delivered=${bought.hash} recovered=${interrupted.hash}`);
 } finally {
   mcp.stdin.end(); mcp.kill();

@@ -93,6 +93,42 @@ More screenshots: [auto-approved 1 XLM payment](docs/02-auto-approved.png) ·
 [x402 paid-API purchase](docs/05-paid-api.png) ·
 [multi-agent kill switch + refill](docs/06-multi-agent-kill-switch.png)
 
+### AI task demo: first run & video export
+
+`npm run demo:ai-task` runs the research-assistant purchase flow on testnet
+and exports a desensitized session log, a result record, the
+[docs/ai-task-demo.md](docs/ai-task-demo.md) report and a terminal-session
+video. The payment flow and video export are separate steps:
+
+- Each run saves `artifacts/ai-task/<runId>/session.txt` and
+  `result.json` (orders/hashes/status, no secrets). `artifacts/` is
+  gitignored, so run products are not committed; the report records the
+  runId and log path.
+- Rendering the video needs **Python 3, Pillow and FFmpeg** (detected up
+  front; on Windows `py`/`python` are tried before `python3`). Install
+  what is missing, e.g. `python3 -m pip install Pillow` plus
+  `sudo apt install ffmpeg` / `brew install ffmpeg` /
+  `winget install Gyan.FFmpeg`. The demo prints the exact hints for your
+  platform.
+- Skip rendering entirely with `npm run demo:ai-task -- --skip-render`
+  (or `SKIP_RENDER=1`); `--help` lists the options without paying.
+- If rendering is skipped, fails, or a dependency is missing, the previous
+  `docs/ai-task-demo.mp4` is **not** overwritten or re-labelled: the report
+  says the video was not updated for that run and any existing file is from
+  a previous run. Exit code is 0 when the demo succeeds and the video is
+  rendered or explicitly skipped, 1 when the demo succeeds but the video
+  was not updated.
+- After installing the missing dependency, render from the saved log only
+  — no new payment or transaction:
+
+  ```bash
+  npm run render:ai-task -- --run <runId>
+  # or: node scripts/render-session-video.js <session.txt> <output.mp4>
+  ```
+
+  On success this also updates `docs/ai-task-demo.mp4` and the report's
+  video status line when the report records that runId.
+
 ## Why it's different (innovation)
 
 Most "agent wallet" designs pick one enforcement layer. Allowance402 combines

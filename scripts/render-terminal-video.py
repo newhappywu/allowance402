@@ -18,8 +18,23 @@ BG = (13, 17, 23)
 FG = (230, 237, 243)
 ACCENT = (88, 196, 255)
 MUTED = (139, 148, 158)
-FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"
-FONT_BOLD = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf"
+def _font(candidates):
+    for path in candidates:
+        if Path(path).exists():
+            return path
+    return None  # PIL falls back to its bundled default font
+
+
+FONT = _font([
+    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+    "/System/Library/Fonts/Menlo.ttc",
+    "C:/Windows/Fonts/consola.ttf",
+])
+FONT_BOLD = _font([
+    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
+    "/System/Library/Fonts/Menlo.ttc",
+    "C:/Windows/Fonts/consolab.ttf",
+]) or FONT
 LINES_PER_PAGE = 30
 WRAP = 104
 
@@ -39,8 +54,10 @@ def wrap_lines(lines):
 def render_page(page_lines, title, page_no, page_count, path):
     img = Image.new("RGB", (W, H), BG)
     draw = ImageDraw.Draw(img)
-    title_font = ImageFont.truetype(FONT_BOLD, 21)
-    body_font = ImageFont.truetype(FONT, 17)
+    title_font = (ImageFont.truetype(FONT_BOLD, 21) if FONT_BOLD
+                  else ImageFont.load_default(size=21))
+    body_font = (ImageFont.truetype(FONT, 17) if FONT
+                 else ImageFont.load_default(size=17))
     draw.text((36, 22), title, font=title_font, fill=ACCENT)
     draw.line([(36, 58), (W - 36, 58)], fill=(48, 54, 61), width=2)
     y = 74

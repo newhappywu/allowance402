@@ -46,7 +46,8 @@ function sendJson(res, status, body) {
  * state.failDeliveries > 0 simulates a delivery outage: that many paid
  * redemption attempts get HTTP 503 without marking the tx redeemed, so
  * retry_delivery can recover the data with the same single payment.
- * `data` may be an object or a function returning one (fresh timestamps).
+ * `data` may be an object or a (possibly async) function returning one
+ * (fresh timestamps / sourced datasets fetched at delivery time).
  */
 export function createMerchant({
   chain,
@@ -142,7 +143,7 @@ export function createMerchant({
         if (result.ok) {
           state.redeemed.add(credential.txHash);
           state.challenges.delete(quote.memo);
-          const served = typeof state.data === 'function' ? state.data() : state.data;
+          const served = typeof state.data === 'function' ? await state.data() : state.data;
           const payload =
             served && typeof served === 'object' && !Array.isArray(served)
               ? { ...served, paidWithTx: credential.txHash }

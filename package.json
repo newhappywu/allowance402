@@ -16,7 +16,8 @@
     "build:sdk": "tsc -p sdk/tsconfig.json",
     "mcp": "node mcp/server.js",
     "demo:mcp": "node scripts/mcp-client-demo.js",
-    "demo:ai-task": "node scripts/ai-task-demo.js"
+    "demo:ai-task": "node scripts/ai-task-demo.js",
+    "render:ai-task": "node scripts/render-session-video.js"
   },
   "dependencies": {
     "@stellar/stellar-sdk": "^13.0.0"
