@@ -258,6 +258,8 @@ Transactions from verification runs (2026-12-25), verifiable on
 | Checklist demo: owner refill to cap | [`4fe018e0…2d9`](https://stellar.expert/explorer/testnet/tx/4fe018e00a78b43957aed921c6bbb05d5cda0b8152a23b3664e47ec2ee7fc2d9) |
 | Checklist demo: testnet USD issuance to agent | [`ac4ed256…79d`](https://stellar.expert/explorer/testnet/tx/ac4ed256029a24241f1ab003d904e24786c2326ec950cd778a96db03d7ece79d) |
 | Checklist demo: 2 USD stablecoin payment (issuer-bound) | [`20ef97c5…578`](https://stellar.expert/explorer/testnet/tx/20ef97c526a2abf28220a2462ef6bfb0aeb729a81eec9179c12e99815136d578) |
+| v0.3.0 MCP client E2E: auto-approved buy_api | [`d1a71b8d…d209`](https://stellar.expert/explorer/testnet/tx/d1a71b8dea966976c8051acbcb62780dc74164ef9e35b196586e550e638dd209) |
+| v0.3.0 MCP client E2E: approval-then-delivery | [`370a8ea1…be5`](https://stellar.expert/explorer/testnet/tx/370a8ea1196c46cf5ffff93e455593f01369eb2201bfdc3638a7f2b19ab9fbe5) |
 | Checklist demo: SDK buy-api purchase | [`9bedf078…e4e`](https://stellar.expert/explorer/testnet/tx/9bedf07825e6cd074822658892897746f0a10e516039b9f312f06386c4f98e4e) |
 
 Kill switch, CSV export and restart persistence are covered by the demo run
@@ -312,7 +314,7 @@ src/server.js      HTTP API: agents, orders, approvals, freeze, refill,
                    buy-api delivery, merchants, reports, CSV exports
 src/audit-csv.js   audit-log CSV export (pure)
 sdk/               TypeScript SDK (budget, quote, payment, order result)
-mcp/               MCP stdio server: 4 agent tools, no admin tools
+mcp/               MCP stdio server: 6 agent tools (incl. buy_api, retry_delivery), no admin tools
 scripts/           setup-testnet.js, demo.js (E2E), merchant.js (standalone)
 test/              node:test suites incl. checklist P0/P1/P2 acceptance
 docs/              demo video + dashboard screenshots
@@ -392,3 +394,25 @@ Mocked / simplified for the hackathon:
 ## License
 
 MIT
+
+
+## v0.3.0 — real AI-client purchasing
+
+- Cross-period approvals re-check day/month/task budgets excluding the
+  order itself by ID inside one transaction; an old order can no longer
+  consume another order's reservation.
+- MCP tools: `get_budget`, `get_quote`, `request_payment`, `buy_api`,
+  `retry_delivery`, `get_order_result` (agent-scoped, no admin tools).
+- Real MCP-client end-to-end purchase on testnet with an independent
+  merchant: auto-approved, approval-then-delivery, and over-budget denied
+  scenarios with reconciliation table in
+  [docs/mcp-e2e-session.md](docs/mcp-e2e-session.md). Asset: XLM;
+  stablecoin MCP purchase is pending acceptance.
+- Actual on-chain fees: estimated vs actual (`fee_charged`) vs fee asset
+  stored separately; unavailable actuals are marked pending reconciliation.
+- Payment simulation endpoint `POST /api/agent/simulate` (no mutation).
+- Anomaly alerts (alert-only) and per-task budget report in the dashboard.
+- Third-party x402 interoperability: support matrix and blockers in
+  [docs/x402-interop.md](docs/x402-interop.md) — official x402 v2 Stellar
+  support exists, but this project's `x402-stellar/1` mode is not
+  wire-compatible with it and is not claimed to be.

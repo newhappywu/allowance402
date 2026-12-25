@@ -1,6 +1,6 @@
 {
   "name": "allowance402",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Spending limits & approval wallet for AI agents on Stellar (testnet)",
   "type": "module",
   "private": true,
@@ -14,7 +14,8 @@
     "demo": "node scripts/demo.js",
     "merchant": "node scripts/merchant.js",
     "build:sdk": "tsc -p sdk/tsconfig.json",
-    "mcp": "node mcp/server.js"
+    "mcp": "node mcp/server.js",
+    "demo:mcp": "node scripts/mcp-client-demo.js"
   },
   "dependencies": {
     "@stellar/stellar-sdk": "^13.0.0"
