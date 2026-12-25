@@ -2,22 +2,44 @@
 
 [![CI](https://github.com/yinjiangchong/allowance402/actions/workflows/ci.yml/badge.svg)](https://github.com/yinjiangchong/allowance402/actions/workflows/ci.yml)
 
-**Spending limits & an approval wallet for AI agents, on Stellar.**
+> Give AI agents a spending budget on Stellar. Every decision is logged;
+> settled payments link to a transaction, and rejected requests show why
+> no payment was made.
 
 AI agents are starting to buy things on their own — API calls, compute, data.
 Handing an agent a normal wallet means one bug or one prompt injection can
 drain it. Allowance402 gives each agent a *capped hot wallet* plus an
 owner-defined policy: small payments flow automatically, large ones wait for
-human approval, hard limits can never be crossed, a kill switch freezes an
-agent instantly, and every decision is audited with an on-chain transaction
-hash.
+human approval, and a kill switch freezes an agent instantly.
+
+**Where enforcement lives, precisely:** budget limits, per-purchase caps
+and approvals are enforced by the Allowance402 **server** (policy checks
+and reservations in one database transaction) before any payment is
+submitted; Stellar performs the **settlement**. We do not claim the
+limits are enforced by an on-chain contract. Likewise, the paid-API flow
+is **x402-style**: [docs/x402-interop.md](docs/x402-interop.md) is our
+own interoperability research, not an official x402 conformance
+acceptance, and the merchant in the demos is our own independent testnet
+service.
 
 Built for **Stellar Hacks: Full Orbit** (DoraHacks). Everything runs on
-**Stellar testnet** — no real funds anywhere.
+**Stellar testnet** — no real funds anywhere. Version **0.3.0**.
+Public testnet accounts used in the recorded demos (public addresses
+only; secrets never leave the local `.env`):
+
+- Agent hot wallet: `GBJELGRGIQYG462XZZ3FTJ2WFDYXFHMGR65WNDGOREEYPXHA3H2GBJZC`
+- Independent merchant: `GCUGDHXNQWFBKGZNBIESMLMAH6K3ID43ZATLBDCAA7E2HZQT37R4UTFK`
+
+User validation status: **not yet validated** — no external developer
+has tried it yet; the plan and recording template are in
+[docs/user-validation.md](docs/user-validation.md). The testnet runs
+below are the author's own, not user traction or revenue.
 
 ## For judges (30 seconds, no keys, no install)
 
-- ▶️ **[Demo video](docs/demo.mp4)** (~98 seconds, English captions)
+- ▶️ **[Demo video](docs/demo.mp4)** (~90 seconds, English captions —
+  per-purchase cap: buy at 0.5 XLM, price-rise to 0.7 denied over the
+  0.6 cap, human approval, Horizon verification)
 - 📄 **[Static case page](docs/judge.md)** — auto-approved, human-approved
   and budget-denied purchases with order IDs, policy reasons, delivery
   receipts and public Horizon/explorer links (historical testnet replay,
@@ -49,10 +71,15 @@ npm test       # mock-chain test suite, no network
 
 ## Demo
 
-▶️ **[Watch the demo video](docs/demo.mp4)** (~98 seconds, English captions) —
-admin sign-in, per-agent wallets and budgets, auto-approved payment,
-approval queue, owner approval, x402 paid-API flow, kill switch, trusted
-merchants and cost report, against live Stellar testnet.
+▶️ **[Watch the demo video](docs/demo.mp4)** (~90 seconds, English captions) —
+the per-purchase-cap story from recorded Stellar testnet runs
+(2026-12-25): the assistant buys data at 0.5 XLM under a 0.6 cap, a
+price rise to 0.7 is denied with the budget unchanged, a separate
+purchase waits for human approval (no payment before approval, delivered
+after), and the settled payment is verified on Horizon. Order IDs and
+hashes shown in the video are the real recorded ones; see
+[docs/judge.md](docs/judge.md) and
+[docs/ai-task-demo.md](docs/ai-task-demo.md).
 
 ![Allowance402 dashboard: multi-agent panel with kill switch and refill, capped hot wallet, spent-today vs daily limit](docs/01-dashboard.png)
 

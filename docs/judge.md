@@ -7,7 +7,11 @@ testnet.**
 No keys, no wallet, no Node install needed for this page: the two settled
 transactions below are public testnet records you can open right now.
 
-- ▶️ [Demo video](demo.mp4) (~98 seconds, English captions)
+- ▶️ [Demo video](demo.mp4) (~90 seconds, English captions — buy at
+  0.5 XLM under a 0.6 cap, price-rise to 0.7 denied, human approval,
+  Horizon verification; recorded testnet runs, order IDs shown are real)
+- 🧪 [User validation](user-validation.md) — **not yet validated**
+  （待验证）: no external participants yet; plan and recording template
 - 📄 This page: the three-scenario case table (static, read-only)
 - 💻 [Source code](https://github.com/yinjiangchong/allowance402)
 - 🔁 Reproduce: `npm ci && npm test` (mock chain, no network), then see
@@ -93,3 +97,53 @@ npm start                   # dashboard at http://127.0.0.1:4020
 `npm run demo` runs the broader testnet tour (auth, idempotency,
 approvals, per-agent wallets, kill switch, refill, USD stablecoin, SDK
 purchase, restart persistence).
+
+## Clean-checkout reproduction (guide 07) — recorded 2026-12-25
+
+Run from a fresh `git clone` of this repository in a temporary
+directory, at commit **`b363187`** (version 0.3.0), Node.js ≥ 22.5.
+Real output summary, not edited expectations:
+
+```text
+$ npm ci                      # ok
+$ npm run build:sdk           # tsc -p sdk/tsconfig.json, exit 0
+$ npm test
+ℹ tests 107
+ℹ pass 107
+ℹ fail 0
+$ cd sdk-python && python3 -m unittest discover -s tests
+Ran 17 tests in 0.625s
+OK
+```
+
+Then, with an independent testnet environment configured in the clean
+checkout (local `.env`, gitignored, never committed or printed):
+
+```text
+$ npm run demo:mcp
+| A auto     | 5000000 | ord-my2nu6kx-47651112 | ada3b07d…c77af | delivered | 100 |
+| B approval | 5000000 | ord-my2nua0c-59491fa1 | 48ac7aeb…9e307 | delivered | 100 |
+| C denied   | 5000000 | ord-my2nudj9-6617257a | (none)         | denied    | 不适用 |
+Remaining today (XLM): 0.1 (1000000 stroops)
+E2E PASSED: auto + approval + denied scenarios verified on testnet.
+```
+
+Both new payments were re-checked on Horizon: 0.5000000 XLM from the
+agent hot wallet
+`GBJELGRGIQYG462XZZ3FTJ2WFDYXFHMGR65WNDGOREEYPXHA3H2GBJZC` to the
+independent merchant
+`GCUGDHXNQWFBKGZNBIESMLMAH6K3ID43ZATLBDCAA7E2HZQT37R4UTFK`
+([A tx](https://horizon-testnet.stellar.org/transactions/ada3b07defae74ab8aa6e3b22727a67b7a4e317fec6c8f99009427f14f0c77af) ·
+[B tx](https://horizon-testnet.stellar.org/transactions/48ac7aeb625d6eaf0f01b9b7a17ef1f9a2a5116ed2e8048512d95c8b7519e307)).
+Public addresses only — no secret keys or tokens appear in this page,
+the video or the screenshots.
+
+Link check the same day: every local relative link in `README.md` and
+this page resolves to an existing file, and all 33 external URLs in
+the two files returned HTTP 200.
+
+Screenshot note: `01`–`06` dashboard screenshots were **not** refreshed
+in this round. The only dashboard UI change since they were taken is
+two conditional blocks (Task budgets / Anomaly alerts) that render only
+when such data exists and are empty otherwise; every panel shown in the
+screenshots is unchanged.
