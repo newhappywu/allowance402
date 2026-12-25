@@ -15,11 +15,24 @@ only settle after the owner approves.
 
 ### Install / build
 
-The SDK has no runtime dependencies. In this repo it lives in `sdk/`:
+The SDK is a standalone package (`allowance402-sdk`, no runtime
+dependencies, ESM with bundled `.d.ts` types). It is not yet published
+to npm; build and pack it from this repo, then install the tarball
+anywhere:
 
 ```sh
 cd sdk
-npx tsc -p tsconfig.json   # emits dist/index.js + dist/index.d.ts
+npm install                 # dev-only: typescript
+npm run build               # emits dist/index.js + dist/index.d.ts
+npm pack                    # allowance402-sdk-0.3.0.tgz (files whitelist:
+                            # dist/, README.md, LICENSE only)
+
+cd /path/to/your-app
+npm install /path/to/allowance402-sdk-0.3.0.tgz
+```
+
+```ts
+import { Allowance402Client } from 'allowance402-sdk';
 ```
 
 Node 24 can also run the TypeScript source directly (type stripping), which
@@ -29,10 +42,13 @@ is handy for examples and tests:
 import { Allowance402Client } from './sdk/src/index.ts';
 ```
 
+A Python SDK with the same amounts, statuses, and error semantics lives
+in [`../sdk-python/`](../sdk-python/README.md) (`pip install ./sdk-python`).
+
 ### Usage
 
 ```ts
-import { Allowance402Client } from './sdk/dist/index.js';
+import { Allowance402Client } from 'allowance402-sdk';
 
 const client = new Allowance402Client({
   baseUrl: process.env.ALLOWANCE402_URL ?? 'http://127.0.0.1:4020',
@@ -68,7 +84,8 @@ const payment = await client.requestPayment({
 ```
 
 Methods: `getBudget()`, `getQuote(input?)`, `requestPayment(input)`,
-`buyApi(input?)`, `getOrderResult(orderId)`,
+`buyApi(input?)`, `getOrderResult(orderId)`, `retryDelivery(orderId)`
+(re-deliver a paid order without paying again),
 `waitForOrder(orderId, { intervalMs, timeoutMs })`.
 
 Business outcomes are returned, not thrown: `approved` (HTTP 200),

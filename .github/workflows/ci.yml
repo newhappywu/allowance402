@@ -20,3 +20,96 @@ jobs:
       - run: npm ci
       - run: npm run build:sdk
       - run: npm test
+
+  # 05: the TypeScript SDK must be independently installable from its
+  # packed tarball (no publishing). Build, pack, audit the tarball
+  # contents, then install it into an empty directory and run a
+  # typecheck + runtime smoke against a local mock server.
+  sdk-package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Build SDK (dist/index.js + dist/index.d.ts)
+        run: |
+          npm run build:sdk
+          test -f sdk/dist/index.js
+          test -f sdk/dist/index.d.ts
+      - name: Pack SDK tarball
+        run: |
+          cd sdk
+          npm pack --pack-destination "$RUNNER_TEMP"
+          ls -l "$RUNNER_TEMP"/allowance402-sdk-*.tgz
+      - name: Audit tarball contents (no .env / ledger / secrets)
+        run: |
+          TARBALL=$(ls "$RUNNER_TEMP"/allowance402-sdk-*.tgz)
+          tar -tzf "$TARBALL" | sort | tee "$RUNNER_TEMP/tarball-list.txt"
+          for required in \
+            package/package.json \
+            package/dist/index.js \
+            package/dist/index.d.ts \
+            package/README.md \
+            package/LICENSE; do
+            grep -qx "$required" "$RUNNER_TEMP/tarball-list.txt" \
+              || { echo "missing from tarball: $required"; exit 1; }
+          done
+          if grep -E '(^|/)(\.env|data)(/|$)|ledger|secret|\.key$|\.pem$|\.tgz$' \
+              "$RUNNER_TEMP/tarball-list.txt"; then
+            echo "forbidden file in tarball"; exit 1
+          fi
+      - name: Install tarball in empty dir + typecheck + runtime smoke
+        run: |
+          TARBALL=$(ls "$RUNNER_TEMP"/allowance402-sdk-*.tgz)
+          SMOKE="$RUNNER_TEMP/sdk-smoke"
+          mkdir -p "$SMOKE"
+          cp sdk/smoke/smoke.mjs sdk/smoke/typecheck.ts "$SMOKE/"
+          cd "$SMOKE"
+          npm init -y > /dev/null
+          npm pkg set type=module
+          npm install "$TARBALL"
+          npm install -D typescript@^7.1.2
+          npx tsc --noEmit --strict --target ES2022 \
+            --module NodeNext --moduleResolution NodeNext typecheck.ts
+          node smoke.mjs
+
+  # 09: the Python SDK must build as a wheel, install into a fresh venv,
+  # and pass its mock-server tests (no publishing to PyPI).
+  python-sdk:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Build wheel
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip wheel ./sdk-python --wheel-dir "$RUNNER_TEMP/wheels"
+          ls -l "$RUNNER_TEMP/wheels"
+      - name: Audit wheel contents (no .env / ledger / secrets)
+        run: |
+          WHEEL=$(ls "$RUNNER_TEMP"/wheels/allowance402-*.whl)
+          python -m zipfile -l "$WHEEL" | tee "$RUNNER_TEMP/wheel-list.txt"
+          grep -q "allowance402/__init__.py" "$RUNNER_TEMP/wheel-list.txt"
+          grep -q "allowance402/client.py" "$RUNNER_TEMP/wheel-list.txt"
+          if grep -E '(^|/)(\.env|data)(/|$)|ledger|secret|\.key$|\.pem$' \
+              "$RUNNER_TEMP/wheel-list.txt"; then
+            echo "forbidden file in wheel"; exit 1
+          fi
+      - name: Install wheel in fresh venv + run tests + import smoke
+        run: |
+          WHEEL=$(ls "$RUNNER_TEMP"/wheels/allowance402-*.whl)
+          python -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install "$WHEEL"
+          cd "$RUNNER_TEMP"
+          "$RUNNER_TEMP/venv/bin/python" -c \
+            "import allowance402; assert allowance402.__version__ == '0.3.0'; print(allowance402.__file__)"
+          "$RUNNER_TEMP/venv/bin/python" -m unittest discover \
+            -s "$GITHUB_WORKSPACE/sdk-python/tests" -v

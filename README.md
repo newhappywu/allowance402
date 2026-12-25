@@ -416,3 +416,16 @@ MIT
   [docs/x402-interop.md](docs/x402-interop.md) — official x402 v2 Stellar
   support exists, but this project's `x402-stellar/1` mode is not
   wire-compatible with it and is not claimed to be.
+
+
+## SDKs (TypeScript & Python)
+
+Both SDKs are agent-token clients for the agent-scoped API (budget, quote,
+buy-api, payment, order lookup, delivery retry) on Stellar testnet, with
+identical amounts, decision and status strings. Neither is published to
+npm/PyPI yet; install from this repo (local tarball / local directory).
+CI builds, packs, audits the package contents, installs into an empty
+directory / fresh venv, and runs typecheck + smoke tests. See
+`sdk/README.md` and `sdk-python/README.md`. Payments carry a
+client-generated idempotency key; network retries reuse the same key, so
+a retry never pays twice.

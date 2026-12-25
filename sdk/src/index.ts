@@ -90,6 +90,8 @@ export type PaymentDecision = 'approved' | 'needs_approval' | 'denied';
 export interface PaymentResult {
   decision: PaymentDecision;
   orderId: string;
+  status?: OrderStatus;
+  delivery?: unknown;
   hash?: string;
   explorerUrl?: string;
   approvalId?: string;
@@ -282,6 +284,22 @@ export class Allowance402Client {
       `/api/orders/${encodeURIComponent(orderId)}`,
     );
     return data.order;
+  }
+
+  /**
+   * Retry delivery for a paid order (`paid_pending_delivery`) without
+   * paying again: the server replays the original payment credential to
+   * the merchant. Resolves with the delivered order result; if delivery
+   * still fails (HTTP 502) or the order is not awaiting delivery
+   * (HTTP 409), an Allowance402Error is thrown with the order result as
+   * `body`, and retrying later remains safe.
+   */
+  async retryDelivery(orderId: string): Promise<PaymentResult> {
+    return this.request<PaymentResult>(
+      'POST',
+      `/api/orders/${encodeURIComponent(orderId)}/deliver`,
+      {},
+    );
   }
 
   /**
