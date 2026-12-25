@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Allowance402 — Agent Spending Limits on Stellar</title>
+<link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+<header>
+  <div>
+    <h1>Allowance<span class="accent">402</span></h1>
+    <p class="tagline">Spending limits &amp; approval wallet for AI agents on Stellar</p>
+  </div>
+  <div id="modeBadge" class="badge">loading…</div>
+</header>
+
+<main>
+  <section class="cards">
+    <div class="card">
+      <h2>Agent hot wallet</h2>
+      <div class="big" id="agentBalance">—</div>
+      <div class="mono small" id="agentKey">—</div>
+      <p class="hint">Capped allowance. The agent can only spend from here.</p>
+    </div>
+    <div class="card">
+      <h2>Spent today</h2>
+      <div class="big" id="spentToday">—</div>
+      <div class="bar"><div id="spentBar"></div></div>
+      <p class="hint" id="dailyHint">—</p>
+    </div>
+    <div class="card">
+      <h2>Owner</h2>
+      <div class="big" id="ownerBalance">—</div>
+      <div class="mono small" id="ownerKey">—</div>
+      <p class="hint">Sets policy, approves large payments, holds the rest.</p>
+    </div>
+  </section>
+
+  <section class="grid">
+    <div class="panel">
+      <h2>Owner policy</h2>
+      <label>Daily limit (XLM) <input id="dailyLimit" type="number" min="0" step="1" /></label>
+      <label>Per-transaction hard limit (XLM) <input id="perTxLimit" type="number" min="0" step="1" /></label>
+      <label>Auto-approve up to (XLM) <input id="approvalThreshold" type="number" min="0" step="0.5" /></label>
+      <label>Allowed categories (comma separated)
+        <input id="allowedCategories" type="text" placeholder="api, compute, data, tools" /></label>
+      <button id="savePolicy" class="primary">Save policy</button>
+      <p class="hint" id="policyMsg"></p>
+    </div>
+
+    <div class="panel">
+      <h2>Simulate agent purchase</h2>
+      <label>Amount (XLM) <input id="payAmount" type="number" min="0" step="0.5" value="1" /></label>
+      <label>Category
+        <select id="payCategory">
+          <option>api</option><option>compute</option><option>data</option>
+          <option>tools</option><option>other</option>
+        </select></label>
+      <label>Purpose <input id="payPurpose" type="text" value="Buy market data" /></label>
+      <div class="row">
+        <button id="agentPay" class="primary">Agent pays merchant</button>
+        <button id="buyApi">Agent buys paid API (402)</button>
+      </div>
+      <pre id="actionResult" class="result">Try 1 XLM (auto-approved), then 10 XLM (needs your approval).</pre>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>Approval queue</h2>
+    <div id="approvals"><p class="hint">Nothing waiting.</p></div>
+  </section>
+
+  <section class="panel">
+    <h2>Audit log</h2>
+    <div id="audit"><p class="hint">No activity yet.</p></div>
+  </section>
+</main>
+
+<footer>
+  Stellar <strong>testnet</strong> only — no real funds. Every approved payment is a real
+  testnet transaction; click a hash to verify it on the explorer.
+</footer>
+
+<script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,17 @@
+{
+  "name": "allowance402",
+  "version": "0.1.0",
+  "description": "Spending limits & approval wallet for AI agents on Stellar (testnet)",
+  "type": "module",
+  "private": true,
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test",
+    "setup:testnet": "node scripts/setup-testnet.js",
+    "demo": "node scripts/demo.js"
+  },
+  "dependencies": {
+    "@stellar/stellar-sdk": "^13.0.0"
+  }
+}
