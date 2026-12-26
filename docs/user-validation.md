@@ -1,6 +1,6 @@
 # User validation — status: 待验证 / not yet validated
 
-**As of 2026-12-25, no external user has tried Allowance402 yet.** There
+**As of 2026-12-26, no external user has tried Allowance402 yet.** There
 are no participants, no quotes, no timings and no adoption numbers to
 report, and none are claimed anywhere in this repository. The testnet
 transactions in [judge.md](judge.md) and
@@ -10,6 +10,26 @@ revenue.
 
 This page is the validation plan, written before recruiting, so the
 results — including failures — can be recorded against it unchanged.
+
+## Public trial invitation (open)
+
+We are publicly looking for **2–3 developers** to try Allowance402 for
+about **30 minutes** on Stellar **testnet** (no real funds). The three
+tasks are the ones in the plan below: buy a dataset under a **0.6 XLM**
+per-purchase cap, see a **0.7 XLM** price-rise purchase get denied with
+no payment made, and recover a paid order after a simulated disconnect,
+confirming exactly one charge.
+
+- **Contact:** open an issue at
+  https://github.com/yinjiangchong/allowance402/issues — there is a
+  trial-feedback template for reporting how it went. Never paste secret
+  keys or tokens into an issue.
+- **Anonymous recording:** results are recorded here as P1/P2/P3;
+  nothing with your name is published without your explicit permission.
+- **No payment** is offered for testing; we are happy to return the
+  favor and test your project instead.
+- This invitation is open precisely because nobody external has tried
+  it yet — it is not evidence of existing users or demand.
 
 ## Target user
 

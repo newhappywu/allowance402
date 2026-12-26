@@ -50,6 +50,34 @@ below are the author's own, not user traction or revenue.
   full testnet run: `npm run setup:testnet && npm run demo:mcp`
   (see [docs/judge.md](docs/judge.md#developer-full-testnet-run))
 
+## Try it: looking for 2–3 external testers (~30 minutes)
+
+No external developer has tried Allowance402 yet — this is an open
+invitation, not a claim of existing users. If you are wiring an
+AI/research agent to pay-per-call APIs, we would like you to spend about
+30 minutes on three tasks, on Stellar **testnet** (no real funds, no
+keys of yours needed beyond your own testnet accounts):
+
+1. **Buy under a cap** — give your agent a **0.6 XLM** per-purchase cap
+   and buy the merchant dataset; done when the data is delivered and you
+   can open the transaction hash on Horizon.
+2. **Hit a rejection** — the quote rises to **0.7 XLM**, above your cap;
+   watch the purchase get denied with no payment made, and tell us
+   whether the reason was clear.
+3. **Recover a paid order** — after a simulated delivery disconnect,
+   retrieve the data and confirm you were charged exactly once.
+
+Failures are as useful as successes — we mainly want to see where it
+gets confusing. Results are recorded anonymously (P1/P2/P3) in
+[docs/user-validation.md](docs/user-validation.md); nothing with your
+name is published without your explicit permission. There is no payment
+for testing, but we are happy to return the favor and test your project.
+
+Interested, or already tried it? Open an issue:
+**https://github.com/yinjiangchong/allowance402/issues** (there is a
+trial-feedback template). Please never paste secret keys or tokens into
+an issue.
+
 ## Quick start (3 steps)
 
 Requires Node.js ≥ 22.5 (built-in `node:sqlite`). One runtime dependency (`@stellar/stellar-sdk`).
