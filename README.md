@@ -1,6 +1,6 @@
 # Allowance402
 
-[![CI](https://github.com/yinjiangchong/allowance402/actions/workflows/ci.yml/badge.svg)](https://github.com/yinjiangchong/allowance402/actions/workflows/ci.yml)
+[![CI](https://github.com/newhappywu/allowance402/actions/workflows/ci.yml/badge.svg)](https://github.com/newhappywu/allowance402/actions/workflows/ci.yml)
 
 > Give AI agents a spending budget on Stellar. Every decision is logged;
 > settled payments link to a transaction, and rejected requests show why
@@ -45,7 +45,7 @@ below are the author's own, not user traction or revenue.
   receipts and public Horizon/explorer links (historical testnet replay,
   recorded 2026-12-25; full session in
   [docs/mcp-e2e-session.md](docs/mcp-e2e-session.md))
-- 💻 **[Source code](https://github.com/yinjiangchong/allowance402)**
+- 💻 **[Source code](https://github.com/newhappywu/allowance402)**
 - 🔁 **Reproduce:** `npm ci && npm test` (mock chain, no network);
   full testnet run: `npm run setup:testnet && npm run demo:mcp`
   (see [docs/judge.md](docs/judge.md#developer-full-testnet-run))
@@ -74,7 +74,7 @@ name is published without your explicit permission. There is no payment
 for testing, but we are happy to return the favor and test your project.
 
 Interested, or already tried it? Open an issue:
-**https://github.com/yinjiangchong/allowance402/issues** (there is a
+**https://github.com/newhappywu/allowance402/issues** (there is a
 trial-feedback template). Please never paste secret keys or tokens into
 an issue.
 

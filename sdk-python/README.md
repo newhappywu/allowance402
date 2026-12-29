@@ -1,6 +1,6 @@
 # Allowance402 Python SDK
 
-Python SDK for [Allowance402](https://github.com/yinjiangchong/allowance402),
+Python SDK for [Allowance402](https://github.com/newhappywu/allowance402),
 the spending-limit / approval wallet for AI agents on Stellar **testnet**.
 Zero runtime dependencies (standard-library `urllib` only), Python >= 3.9.
 

@@ -24,7 +24,7 @@ transactions below are public testnet records you can open right now.
   （待验证）: no external participants yet; plan and recording template
 - 📄 This page: read-only replay by run batch — (A) main-video cases,
   (B) independent online trial, (C) live model call (static, no install)
-- 💻 [Source code](https://github.com/yinjiangchong/allowance402)
+- 💻 [Source code](https://github.com/newhappywu/allowance402)
 - 🔁 Reproduce: `npm ci && npm test` (mock chain, no network), then see
   [developer testnet steps](#developer-full-testnet-run) below.
 
@@ -185,7 +185,7 @@ funded by Friendbot; secrets are written only to your local `.env`
 (gitignored, mode 600) and never printed.
 
 ```bash
-git clone https://github.com/yinjiangchong/allowance402.git
+git clone https://github.com/newhappywu/allowance402.git
 cd allowance402
 npm ci
 npm test                    # Node suite, mock chain, no network

@@ -21,7 +21,7 @@ no payment made, and recover a paid order after a simulated disconnect,
 confirming exactly one charge.
 
 - **Contact:** open an issue at
-  https://github.com/yinjiangchong/allowance402/issues — there is a
+  https://github.com/newhappywu/allowance402/issues — there is a
   trial-feedback template for reporting how it went. Never paste secret
   keys or tokens into an issue.
 - **Anonymous recording:** results are recorded here as P1/P2/P3;
