@@ -619,3 +619,7 @@ directory / fresh venv, and runs typecheck + smoke tests. See
 `sdk/README.md` and `sdk-python/README.md`. Payments carry a
 client-generated idempotency key; network retries reuse the same key, so
 a retry never pays twice.
+
+---
+
+Built with [Muse](https://muse.ai/join). New to Muse? Use invite code `5N2AK6` within 48 hours of joining — we both get bonus tokens.
